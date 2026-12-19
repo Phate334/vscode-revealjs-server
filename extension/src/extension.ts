@@ -14,11 +14,13 @@ import {
 import { atomicWrite, hash, localPath } from "./localState";
 import { initializeState, loadState, scanLocal, same, snapshotEntries } from "./reconciliation";
 import { openPreview } from "./preview";
+import { Outline } from "./outline";
 import { SyncController } from "./syncController";
 import { YjsPersistence } from "./yjsPersistence";
 
 let client: CollaborationClient | undefined;
 let binding: DocumentsBinding | undefined;
+let outline: Outline | undefined;
 let sync: SyncController | undefined;
 let persistence: YjsPersistence | undefined;
 let statusItem: vscode.StatusBarItem;
@@ -115,6 +117,7 @@ async function connect(interactive = true): Promise<void> {
     sync = new SyncController(client, folder, meta, setStatus);
     binding = await bindCollaborativeDocuments(client, folder, sync.markConflict, (rel) => sync?.hasConflict(rel) ?? true);
     await sync.start(binding);
+    outline = new Outline(folder, client);
     await client.connect();
   } catch (error) {
     dispose();
@@ -129,21 +132,23 @@ function disconnect(): void {
   setStatus("Offline · Local changes saved");
 }
 function dispose(): void {
+  outline?.dispose(); outline = undefined;
   sync?.dispose(); sync = undefined;
   binding?.dispose(); binding = undefined;
   persistence?.dispose(); persistence = undefined;
   client?.dispose(); client = undefined;
 }
 
-async function reserveFolder(name: string): Promise<vscode.Uri | undefined> {
+async function reserveFolder(name: string, source?: vscode.Uri): Promise<vscode.Uri | undefined> {
   const root = vscode.workspace.workspaceFolders?.[0]?.uri;
-  const defaultUri = root && await readWorkspaceMeta(root) ? vscode.Uri.joinPath(root, "..") : undefined;
+  const defaultUri = source ? vscode.Uri.joinPath(source, "..") : root && await readWorkspaceMeta(root) ? vscode.Uri.joinPath(root, "..") : undefined;
   const parents = await vscode.window.showOpenDialog({ defaultUri, canSelectFiles: false, canSelectFolders: true, canSelectMany: false, openLabel: "Select parent folder" });
   if (!parents?.[0]) return undefined;
   let parent = fs.realpathSync(parents[0].fsPath);
+  const original = source && fs.realpathSync(source.fsPath);
   while (true) {
-    if (fs.existsSync(path.join(parent, ".presentation", "workspace.json"))) {
-      throw new Error("Choose a folder outside the collaborative workspace");
+    if (parent === original || fs.existsSync(path.join(parent, ".presentation", "workspace.json"))) {
+      throw new Error("Choose a folder outside the source and collaborative workspace");
     }
     if (parent === path.dirname(parent)) break;
     parent = path.dirname(parent);
@@ -248,6 +253,30 @@ async function create(): Promise<void> {
   const folder = await reserveFolder(name);
   if (!folder) return;
   await downloadProject(server, await createProject(server, name.trim()), folder);
+}
+
+async function importPresentation(): Promise<void> {
+  const server = configuredServer();
+  if (!(await requireSession(server))) return;
+  const [source] = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, openLabel: "Select Reveal.js folder" }) ?? [];
+  if (!source) return;
+  const entries = scanLocal(source);
+  if (!entries["index.html"]?.content) throw new Error("Select a folder containing index.html");
+  const selected = await vscode.window.showQuickPick(Object.entries(entries)
+    .filter(([rel, entry]) => rel !== "index.html" && entry.kind !== "directory")
+    .map(([label]) => ({ label, picked: !/(^|\/)AGENTS\.md$|\.(json|ya?ml)$/i.test(label) })), {
+      canPickMany: true, title: `Import index.html and selected files to ${server}`,
+    });
+  if (!selected) return;
+  const sources: Record<string, string> = { "index.html": entries["index.html"].content };
+  for (const { label } of selected) {
+    const entry = entries[label];
+    sources[label] = entry.content ?? Buffer.from(entry.data!).toString("base64");
+  }
+  const name = await vscode.window.showInputBox({ title: "Import Presentation", value: path.basename(source.fsPath) });
+  if (!name?.trim()) return;
+  const folder = await reserveFolder(name + "-shared", source);
+  if (folder) await downloadProject(server, await createProject(server, name.trim(), sources), folder);
 }
 
 async function open(): Promise<void> {
@@ -364,6 +393,9 @@ export function activate(context: vscode.ExtensionContext): void {
       if (await registerAccount(server) && meta) await connect(false);
     }),
     command("presentation.signOut", signOut),
+    command("presentation.addChapter", () => outline?.add()),
+    command("presentation.insertImage", () => outline?.image()),
+    command("presentation.import", importPresentation),
     command("presentation.createProject", create), command("presentation.openProject", open),
     command("presentation.acceptInvitation", acceptInvitation),
     command("presentation.shareProject", createInviteLink),

@@ -253,9 +253,15 @@ class CollaborationRoom:
             self._persist()
         await self.broadcast(update, exclude=sender)
 
-    async def broadcast(self, data: bytes | str, *, exclude: WebSocket | None = None) -> None:
+    async def presence(self) -> None:
+        active = [{"username": ws.state.username, "path": ws.state.chapter}
+                  for ws in self.clients if hasattr(ws.state, "chapter")]
+        message = proto.encode({"type": "presence", "members": active})
+        await self.broadcast(message, presence=True)
+
+    async def broadcast(self, data: bytes | str, *, exclude: WebSocket | None = None, presence: bool = False) -> None:
         for client in tuple(self.clients):
-            if client is exclude:
+            if client is exclude or (presence and not hasattr(client.state, "chapter")):
                 continue
             if client.client_state != WebSocketState.CONNECTED:
                 self.clients.discard(client)
@@ -447,7 +453,11 @@ class CollaborationManager:
                     await ws.send_text(proto.encode(proto.error("bad_message", "invalid JSON")))
                     continue
                 ctype = control.get("type")
-                if ctype == proto.PING:
+                if ctype == "presence":
+                    chapter = control.get("path")
+                    ws.state.chapter = chapter if isinstance(chapter, str) and len(chapter) <= 512 else ""
+                    await room.presence()
+                elif ctype == proto.PING:
                     await ws.send_text(proto.encode({**proto.pong(), "id": control.get("id")}))
                 elif ctype == proto.HELLO:
                     await ws.send_text(proto.encode(proto.error("already_joined", "hello already sent")))
@@ -459,6 +469,8 @@ class CollaborationManager:
             pass
         finally:
             room.clients.discard(ws)
+            if hasattr(ws.state, "chapter"):
+                await room.presence()
 
     async def notify_asset_changed(
         self,

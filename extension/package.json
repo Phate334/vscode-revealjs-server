@@ -16,7 +16,22 @@
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "views": {
+      "explorer": [
+        { "id": "presentationOutline", "name": "Presentation", "when": "presentation.workspace" }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        { "command": "presentation.addChapter", "when": "view == presentationOutline", "group": "navigation@1" },
+        { "command": "presentation.insertImage", "when": "view == presentationOutline", "group": "navigation@2" },
+        { "command": "presentation.openPreview", "when": "view == presentationOutline", "group": "navigation@3" }
+      ]
+    },
     "commands": [
+      { "command": "presentation.import", "title": "Presentation: Import Presentation" },
+      { "command": "presentation.addChapter", "title": "Presentation: Add Chapter", "icon": "$(add)", "enablement": "presentation.workspace" },
+      { "command": "presentation.insertImage", "title": "Presentation: Insert Image", "icon": "$(file-media)", "enablement": "presentation.workspace" },
       {
         "command": "revealjsCollab.connect",
         "title": "Presentation: Connect"
@@ -87,7 +102,7 @@
       },
       {
         "command": "presentation.openPreview",
-        "title": "Presentation: Open Preview"
+        "title": "Presentation: Open Preview", "icon": "$(open-preview)"
       },
       {
         "command": "presentation.acceptInvitation",

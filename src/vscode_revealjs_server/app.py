@@ -50,6 +50,10 @@ class CreateProjectBody(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
+class ImportableProject(CreateProjectBody):
+    sources: dict[str, str] | None = None
+
+
 class LoginBody(BaseModel):
     username: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=1, max_length=200)
@@ -118,12 +122,12 @@ def auth_me(user: CurrentUser) -> dict:
 
 @app.post("/api/projects")
 def create_project(
-    body: CreateProjectBody,
+    body: ImportableProject,
     user: CurrentUser,
 ) -> dict:
     try:
         return project_service.create(
-            name=body.name,
+            name=body.name, sources=body.sources,
             owner_id=user["id"],
             owner_username=user["username"],
         )

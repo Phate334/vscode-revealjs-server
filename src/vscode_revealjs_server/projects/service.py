@@ -225,7 +225,7 @@ class ProjectService:
         meta = self._read_meta(project_id)
         return self._public(meta, user_id=user_id) if meta else None
 
-    def create(self, *, name: str, owner_id: str, owner_username: str) -> dict[str, Any]:
+    def create(self, *, name: str, owner_id: str, owner_username: str, sources: dict[str, str] | None = None) -> dict[str, Any]:
         name = name.strip()
         if not name or not _SAFE_NAME.match(name):
             raise ValueError("invalid project name")
@@ -234,8 +234,24 @@ class ProjectService:
         project_id = f"prj_{uuid.uuid4().hex[:12]}"
         ws = self._workspace(project_id)
         ws.mkdir(parents=True, exist_ok=True)
-        copy_template_into(ws, title=name)
-        copy_seed_into(ws)
+        try:
+            if sources is None:
+                copy_template_into(ws, title=name)
+            else:
+                if not sources.get("index.html", "").strip():
+                    raise FsRejected("Import requires index.html")
+                for rel, content in sources.items():
+                    if not _SAFE_REL.fullmatch(rel) or _reserved(rel) or not _shared_file(rel):
+                        raise FsRejected(f"Unsupported import path: {rel}")
+                    data = base64.b64decode(content, validate=True) if is_binary_rel(rel) else content.encode()
+                    dest = ws / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(data)
+            if not (ws / "runtime").exists():
+                copy_seed_into(ws)
+        except Exception:
+            shutil.rmtree(ws, ignore_errors=True)
+            raise
         meta = {
             "id": project_id,
             "name": name,

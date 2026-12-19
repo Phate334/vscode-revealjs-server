@@ -202,11 +202,12 @@ export async function getAsset(
 export async function createProject(
   server: string,
   name: string,
+  sources?: Record<string, string>,
 ): Promise<ProjectInfo> {
   return httpJson<ProjectInfo>(`${server}/api/projects`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, sources }),
   });
 }
 

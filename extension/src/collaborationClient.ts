@@ -29,6 +29,8 @@ export class CollaborationClient {
   structureRevision: number;
   onStatus?: (status: CollabStatus) => void;
   reviewReconnect!: (snapshot: Uint8Array, restored: boolean) => Promise<Uint8Array | undefined>;
+  onConnected?: () => void;
+  onPresence?: (members: { username: string; path: string }[]) => void;
   onReady?: () => void;
   onRemoteStructure?: (revision: number) => void;
   onError?: (error: unknown) => void;
@@ -76,8 +78,15 @@ export class CollaborationClient {
     }
   }
 
-  getStatus(): CollabStatus { return this.status; }
-  private setStatus(status: CollabStatus): void { this.status = status; this.onStatus?.(status); }
+  focus(path: string): void {
+    if (this.ws?.readyState === WebSocket.OPEN && this.readyFlushed) this.ws.send(JSON.stringify({ type: "presence", path }));
+  }
+  private setStatus(status: CollabStatus): void {
+    this.status = status;
+    this.onStatus?.(status);
+    if (status === "connected") this.onConnected?.();
+    else this.onPresence?.([]);
+  }
 
   async connect(): Promise<void> {
     this.intentionalClose = false;
@@ -141,6 +150,8 @@ export class CollaborationClient {
           } else if (["workspace.operations", "asset.changed", "reconcile_required"].includes(msg.type)) {
             this.structureRevision = Math.max(this.structureRevision, msg.structure_revision);
             this.onRemoteStructure?.(msg.structure_revision);
+          } else if (msg.type === "presence") {
+            this.onPresence?.(msg.members);
           } else if (msg.type === "pong") {
             this.barriers.get(msg.id)?.resolve();
             this.barriers.delete(msg.id);
