@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { CollaborationClient, type FsOperation } from "./collaborationClient";
 import type { DocumentsBinding } from "./documentBinding";
+import { reviewReconnect } from "./reconnect";
 import { OfflineJournal, type JournalEntry } from "./offlineJournal";
 import { atomicWrite, hash, localPath, readJson } from "./localState";
 import { AssetConflictError, fetchSnapshot, getAsset, putAsset, sendOperations, writeWorkspaceMeta, type WorkspaceMeta } from "./projectClient";
@@ -48,6 +49,7 @@ export class SyncController {
     this.journal = new OfflineJournal(folder);
     this.conflictPath = localPath(folder, ".presentation/conflicts.json", true);
     this.conflicts = new Set(readJson<string[]>(this.conflictPath, []));
+    client.reviewReconnect = (snapshot) => reviewReconnect(folder, client.doc, snapshot, this.state.remote, status);
     client.onReady = () => { this.online = true; this.reconcileFromServer("connected"); };
     client.onRemoteStructure = () => this.reconcileFromServer("remote change");
     client.onStatus = (value) => {
@@ -162,6 +164,12 @@ export class SyncController {
     return entries;
   }
   private fsEntry(operation: FsOperation, predicted: Record<string, Entry>): JournalEntry {
+    const source = operation.kind === "delete" ? operation.path : operation.from;
+    if (source) {
+      operation.expected_text_hashes = Object.fromEntries(Object.entries(this.state.disk)
+        .filter(([path, file]) => (path === source || path.startsWith(source + "/")) && file.kind === "text" && isCollaborativeTextPath(path))
+        .map(([path, file]) => [path, file.hash!]));
+    }
     return { id: operation.id, kind: "fs", operation, baseRevision: this.state.structureRevision, queuedAt: Date.now(),
       expected: Object.fromEntries(affected(operation).map((rel) => [rel, signature(predicted, rel)])) };
   }
@@ -178,10 +186,7 @@ export class SyncController {
     for (const rel of removed.sort((a, b) => a.length - b.length)) {
       if (removed.some((parent) => parent !== rel && rel.startsWith(parent + "/"))) continue;
       if (!predicted[rel]) continue;
-      const expected_text_hashes = Object.fromEntries(Object.entries(this.state.disk)
-        .filter(([path, file]) => (path === rel || path.startsWith(rel + "/")) && file.kind === "text" && isCollaborativeTextPath(path))
-        .map(([path, file]) => [path, file.hash!]));
-      append({ id: randomUUID(), kind: "delete", path: rel, expected_text_hashes });
+      append({ id: randomUUID(), kind: "delete", path: rel });
     }
     for (const [rel, entry] of Object.entries(local).sort(([a], [b]) => a.length - b.length)) {
       const previous = this.state.disk[rel];
@@ -261,17 +266,38 @@ export class SyncController {
           continue;
         } catch (error) {
           if (!(error instanceof AssetConflictError)) throw error;
-          if (error.contentHash === hash(data)) { this.journal.acknowledge(new Set([first.id])); continue; }
-          this.markConflict(first.path);
-          const choice = await vscode.window.showWarningMessage(`資源衝突：${first.path}。本機修改已保存。`, { modal: true }, "使用我的", "保留遠端");
-          if (choice === "使用我的") {
-            first.assetRevision = error.contentHash ? error.revision : 0; this.journal.save(); continue;
+          const rel = first.path;
+          if (error.contentHash !== hash(data)) {
+            this.markConflict(rel);
+            const saved = localPath(this.folder, `.presentation/recovery/${first.id}/${rel}`, true);
+            atomicWrite(saved, data);
+            const options = ["Use Remote", "Keep Local"];
+            if (error.contentHash) {
+              const remote = await getAsset(this.meta.server, this.meta.projectId, rel, error.contentHash);
+              const other = localPath(this.folder, `.presentation/recovery/${error.contentHash}/${rel}`, true);
+              atomicWrite(other, remote);
+              await vscode.commands.executeCommand("vscode.diff", vscode.Uri.file(other), vscode.Uri.file(saved), `${rel} · Team ↔ Local`);
+              options.push("Keep Both");
+            }
+            const choice = await vscode.window.showQuickPick(options, { title: `Asset conflict · ${rel}` });
+            if (!choice) { block(first); continue; }
+            if (choice === "Keep Local") {
+              first.assetRevision = error.contentHash ? error.revision : 0;
+              this.journal.save();
+              continue;
+            }
+            if (choice === "Keep Both") {
+              const copy = rel.replace(/(\.[^.]+)$/, `-local-${first.id.slice(0, 8)}$1`);
+              first.path = copy;
+              first.assetRevision = 0;
+              this.journal.save();
+              this.clearConflict(rel);
+              continue;
+            }
           }
-          if (choice === "保留遠端") {
-            atomicWrite(localPath(this.folder, `.presentation/recovery/${first.id}/${first.path}`, true), data);
-            this.journal.acknowledge(new Set([first.id])); this.clearConflict(first.path); continue;
-          }
-          block(first); continue;
+          this.journal.acknowledge(new Set([first.id]));
+          this.clearConflict(rel);
+          continue;
         }
       }
       if (!first.operation || !first.expected || first.baseRevision < 0) {

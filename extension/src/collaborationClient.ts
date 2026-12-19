@@ -28,6 +28,7 @@ export class CollaborationClient {
   lastKnownStructureRevision: number;
   structureRevision: number;
   onStatus?: (status: CollabStatus) => void;
+  reviewReconnect!: (snapshot: Uint8Array) => Promise<Uint8Array | undefined>;
   onReady?: () => void;
   onRemoteStructure?: (revision: number) => void;
   onError?: (error: unknown) => void;
@@ -97,15 +98,33 @@ export class CollaborationClient {
       ws.binaryType = "arraybuffer";
       ws.onopen = () => {
         this.setStatus("syncing");
-        ws.send(JSON.stringify({ type: "hello", protocol_version: 2, client_id: this.clientId,
+        ws.send(JSON.stringify({ type: "hello", protocol_version: 2, guard_reconnect: true, client_id: this.clientId,
           last_known_structure_revision: this.lastKnownStructureRevision }));
       };
-      ws.onmessage = (event) => {
+      let reviewing = false;
+      let changed = false;
+      const track = () => { changed = true; };
+      ws.onmessage = async (event) => {
         if (this.ws !== ws) return;
         try {
           if (typeof event.data !== "string") {
-            this.mergeRemote(new Uint8Array(event.data as ArrayBuffer));
-            if (this.awaitingSnapshot) this.flushReady();
+            const update = new Uint8Array(event.data as ArrayBuffer);
+            if (reviewing) {
+              reviewing = false;
+              this.doc.on("update", track);
+              const pending = await this.reviewReconnect(update);
+              if (this.ws !== ws) return;
+              if (!pending || changed) {
+                this.disconnect();
+                if (changed) void this.connect();
+                return;
+              }
+              ws.send(pending);
+              return;
+            }
+            this.doc.off("update", track);
+            this.mergeRemote(update);
+            if (this.awaitingSnapshot) this.flushReady(changed);
             return;
           }
           const msg = JSON.parse(event.data);
@@ -114,7 +133,9 @@ export class CollaborationClient {
             this.structureRevision = msg.structure_revision;
             this.canWrite = msg.can_write === true;
             this.awaitingSnapshot = msg.has_snapshot === true;
-            if (!this.awaitingSnapshot) this.flushReady();
+            reviewing = msg.guard_reconnect === true;
+            if (this.canWrite && !reviewing) throw new Error("Upgrade the server to safely reconnect");
+            if (!this.awaitingSnapshot) this.flushReady(false);
           } else if (["workspace.operations", "asset.changed", "reconcile_required"].includes(msg.type)) {
             this.structureRevision = Math.max(this.structureRevision, msg.structure_revision);
             this.onRemoteStructure?.(msg.structure_revision);
@@ -125,10 +146,11 @@ export class CollaborationClient {
             this.onError?.(new Error(msg.message));
             if (msg.code === "protocol_version" || msg.code === "forbidden") this.disconnect();
           }
-        } catch (error) { this.onError?.(error); this.disconnect(); }
+        } catch (error) { if (this.ws === ws) { this.onError?.(error); this.disconnect(); } }
       };
       ws.onerror = () => { /* onclose schedules retry; URLs may contain credentials. */ };
       ws.onclose = (event) => {
+        this.doc.off("update", track);
         if (this.ws !== ws) return;
         this.ws = undefined;
         this.readyFlushed = false;
@@ -156,11 +178,11 @@ export class CollaborationClient {
     }
   }
 
-  private flushReady(): void {
+  private flushReady(changed: boolean): void {
     this.awaitingSnapshot = false;
     this.readyFlushed = true;
     this.reconnectAttempt = 0;
-    if (this.canWrite) this.ws?.send(Y.encodeStateAsUpdate(this.doc));
+    if (changed && this.canWrite) this.ws?.send(Y.encodeStateAsUpdate(this.doc));
     this.setStatus("connected");
     this.onReady?.();
   }

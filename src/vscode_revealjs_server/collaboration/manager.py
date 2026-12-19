@@ -306,13 +306,34 @@ class CollaborationManager:
         with project_service._mut:
             server_rev = project_service.structure_revision(project_id) or 0
             snap = room.snapshot()
-        await ws.send_text(
-            proto.encode(proto.ready(structure_revision=server_rev, has_snapshot=snap is not None, can_write=can_write))
-        )
+            generation = room.crdt_generation
+        guarded = msg.get("guard_reconnect") is True and can_write and snap is not None
+        ready = proto.ready(structure_revision=server_rev, has_snapshot=snap is not None, can_write=can_write)
+        await ws.send_text(proto.encode({**ready, "guard_reconnect": guarded}))
         if snap is not None:
             await ws.send_bytes(snap)
 
+        if guarded:
+            # While the editor reviews its temporary merge, no live frames may enter that merge.
+            try:
+                update = await ws.receive_bytes()
+            except WebSocketDisconnect:
+                return
+            if update and room.crdt_generation != generation:
+                await ws.close(code=4410, reason="Shared text changed during reconnect")
+                return
+            # No await between the generation check and applying the update.
+            if update:
+                await room.apply_and_broadcast(update, sender=ws)
+            with project_service._mut:
+                accepted = room.snapshot()
         room.clients.add(ws)
+        if guarded:
+            try:
+                await ws.send_bytes(accepted)
+            except Exception:
+                room.clients.discard(ws)
+                raise
         # The ready frame never advances the client's last-applied structure cursor.
         server_rev = project_service.structure_revision(project_id) or 0
         # ponytail: reconnect gaps require a full snapshot until operations can be replayed.

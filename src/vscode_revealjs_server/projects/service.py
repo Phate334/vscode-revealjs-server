@@ -429,6 +429,21 @@ class ProjectService:
         ws_resolved = ws.resolve()
         normalized: dict[str, Any] = {"kind": kind}
 
+        expected = operation.get("expected_text_hashes")
+        if kind in ("delete", "rename", "move") and expected is not None:
+            # Text edits do not advance structure_revision. Compare under the same mutation lock.
+            rel = operation.get("path" if kind == "delete" else "from")
+            if not isinstance(rel, str):
+                raise FsRejected("missing source path")
+            texts, _ = self.collaborative_state(project_id)
+            current_hashes = {
+                path: hashlib.sha256(texts[path].encode()).hexdigest()
+                for path in self.list_collaborative_text_paths(project_id)
+                if (path == rel or path.startswith(rel + "/")) and path in texts
+            }
+            if current_hashes != expected:
+                raise FsRejected(f"text changed before {kind}: {rel}")
+
         if kind == "mkdir":
             rel = operation.get("path")
             if not isinstance(rel, str) or not _SAFE_DIR.match(rel):
@@ -481,17 +496,6 @@ class ProjectService:
             if not isinstance(rel, str) or not _SAFE_REL.fullmatch(rel):
                 raise FsRejected(f"invalid delete path: {rel!r}")
             dest = self._resolve_rel(project_id, rel)
-            # Text edits do not advance structure_revision. Compare under the same mutation lock.
-            expected = operation.get("expected_text_hashes")
-            if expected is not None:
-                texts, _ = self.collaborative_state(project_id)
-                current_hashes = {
-                    path: hashlib.sha256(texts[path].encode()).hexdigest()
-                    for path in self.list_collaborative_text_paths(project_id)
-                    if (path == rel or path.startswith(rel + "/")) and path in texts
-                }
-                if current_hashes != expected:
-                    raise FsRejected(f"text changed before delete: {rel}")
             if dest.is_file():
                 dest.unlink()
             elif dest.is_dir():

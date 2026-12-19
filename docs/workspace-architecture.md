@@ -23,7 +23,7 @@ Topology and binary intent is journaled before advancing the local baseline. A s
 
 Remote projection only modifies known, unchanged paths that are not protected by local intent. Dotfiles, hidden directories and `node_modules/` are ignored at every level. Only collaborative text formats, JavaScript, PNG/JPEG/GIF/WebP/SVG, MP4/WebM, PDF, WOFF/WOFF2 and runtime LICENSE/VERSION files are shared. Other file types remain local. Directory deletion is non-recursive, so unknown or ignored children survive. Unsupported paths and symlinks stop synchronization with a diagnostic rather than disappearing during reconciliation.
 
-`Presentation: Resolve Conflict` makes an explicit Keep Local / Use Remote choice. It stores a recovery copy before applying the selection. Binary upload conflicts also offer Use Mine / Keep Remote; Use Mine retries with the displayed asset revision, so a newer concurrent write still conflicts.
+`Presentation: Resolve Conflict` makes an explicit Keep Local / Use Remote choice. It stores a recovery copy before applying the selection. Binary conflicts open a comparison. Keep Local retries the displayed revision, Use Remote preserves a recovery copy, and Keep Both uploads a separate local copy alongside the team file.
 
 Legacy workspaces are read without overwriting their files. Differences from the initial server snapshot are preserved as conflicts and must be explicitly resolved. Legacy journal entries without a safe baseline are retained for recovery.
 
@@ -38,6 +38,8 @@ Create and Open both select a parent, exclusively reserve a new child directory,
 Preview requires a ten-minute project-scoped session. The signed URL bootstraps an HttpOnly, path-scoped cookie, then redirects to remove the token from the URL. HTML, assets, runtime files and the preview fingerprint endpoint all require that session. Responses use `private, no-store`; preview polling stops when authorization expires. Release URLs remain immutable. The public slug points to the current release.
 
 ## Protocol v2
+
+The extension requests `guard_reconnect` in hello and requires a matching server. It merges the initial server snapshot with local updates in a temporary Y.Doc. If both changed the same file, compare team, local and merged text before sending the batch. Escape keeps the workspace offline. The server rejects a stale decision with close code 4410. Only after the accepted snapshot arrives does the client resume live updates. Older clients without the flag still use the original v2 handshake.
 
 Client → WebSocket: `hello`, binary Yjs updates, `ping`.
 
@@ -57,6 +59,6 @@ Durable filesystem commands use `POST /api/projects/{id}/workspace/operations`:
 
 Commands support `mkdir`, `create`, `delete`, `rename`, `move` and `write` (existing non-collaborative text only). Stable operation IDs deduplicate retries; reusing an ID for a different request is rejected. IDs are durable HTTP receipts, not WebSocket acknowledgement waiters.
 
-For deletes the extension sends `expected_text_hashes`, a map of affected collaborative paths to their last local disk SHA-256 hashes. The server checks the current text under the mutation lock and rejects stale deletes with HTTP 409. Older clients that omit this field only receive the structure revision check.
+For deletes, renames and moves the extension sends `expected_text_hashes`, a map of affected collaborative paths to their last local disk SHA-256 hashes. The server checks the current text under the mutation lock and rejects stale operations with HTTP 409. Older clients that omit this field only receive the structure revision check.
 
 A successful response contains `structure_revision` and ordered `results`. A rejected batch returns HTTP 409 with `detail.results` containing the committed prefix and `detail.failed` naming the first failed index. The suffix is not applied. Committed operations are broadcast to all connected clients. Binary PUT/GET remains HTTP with asset revisions and `asset.changed` notifications.
