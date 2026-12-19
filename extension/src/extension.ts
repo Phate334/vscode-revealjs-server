@@ -294,13 +294,15 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.window.showQuickPick(members.map((member) => ({ label: member.username, description: member.role })), { title: "Presentation: Members" });
     })),
     command("presentation.publish", () => workspaceAction(async (meta) => {
-      if (sync) await sync.flush();
+      if (!sync) throw new Error("Connect to the presentation first");
+      await sync.flush();
       const release = await publishRelease(meta.server, meta.projectId);
       await vscode.env.clipboard.writeText(`${meta.server}${release.public_path}`);
       void vscode.window.showInformationMessage(`Published. Link copied: ${meta.server}${release.public_path}`);
     })),
     command("presentation.openPreview", () => workspaceAction(async (meta) => {
-      if (sync) await sync.flush();
+      if (!sync) throw new Error("Connect to the presentation first");
+      await sync.flush();
       await openPreview(meta);
     })),
   );

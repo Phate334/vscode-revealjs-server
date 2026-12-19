@@ -109,9 +109,10 @@ export class SyncController {
     }
     this.showStatus(this.online ? "Sync interrupted" : "Offline · Local changes saved");
   }
-  private enqueue(action: () => Promise<void>): Promise<void> {
-    this.queue = this.queue.then(async () => { if (!this.disposed) await action(); }).catch((error) => this.report(error));
-    return this.queue;
+  private enqueue(action: () => Promise<void>, propagate = false): Promise<void> {
+    const pending = this.queue.then(async () => { if (!this.disposed) await action(); });
+    this.queue = pending.catch((error) => this.report(error));
+    return propagate ? pending : this.queue;
   }
 
   async start(binding: DocumentsBinding): Promise<void> {
@@ -396,7 +397,10 @@ export class SyncController {
   }
 
   async flush(): Promise<void> {
-    await this.reconcileFromLocal("user command");
+    await this.enqueue(async () => {
+      await this.captureLocal();
+      await this.synchronize();
+    }, true);
     if (!this.online || this.journal.entries.length || this.conflicts.size) throw new Error("Resolve pending synchronization before continuing");
     await this.client.flushText();
   }

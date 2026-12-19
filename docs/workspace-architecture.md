@@ -17,6 +17,8 @@ See the [presentation format](collaborative-presentation-spec.md) and [account p
 
 The extension restores Yjs and captures local changes before opening the socket. Disconnect keeps local bindings and persistence active. Local filesystem bursts use a debounced Local → Server rescan. Remote notifications use a separate Server → Local merge.
 
+Remote text updates reach unopened files and clean editors through the filesystem. If an editor has unsaved changes, Yjs merges into its buffer and leaves saving to the user. Synced describes the shared draft. It does not imply every local buffer has been saved. Preview and Publish stop if the local scan or synchronization fails.
+
 Topology and binary intent is journaled before advancing the local baseline. A successful HTTP receipt acknowledges only its matching entries. A revision mismatch fetches fresh state and retries non-conflicting operations; conflicting entries remain on disk. Unrelated pending operations can continue.
 
 Remote projection only modifies known, unchanged paths that are not protected by local intent. `.git/`, `.presentation/`, `.vscode/` and `node_modules/` are ignored at every level. Directory deletion is non-recursive, so unknown or ignored children survive. Unsupported paths and symlinks stop synchronization with a diagnostic rather than disappearing during reconciliation.
