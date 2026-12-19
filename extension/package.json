@@ -65,6 +65,14 @@
         "title": "Presentation: Project Members"
       },
       {
+        "command": "presentation.createVersion",
+        "title": "Presentation: Create Version"
+      },
+      {
+        "command": "presentation.download",
+        "title": "Presentation: Download Presentation"
+      },
+      {
         "command": "presentation.publish",
         "title": "Presentation: Publish"
       },

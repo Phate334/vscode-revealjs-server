@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import * as fs from "node:fs";
 import * as vscode from "vscode";
 import { randomUUID } from "node:crypto";
@@ -7,7 +8,7 @@ import { clearSession, getAccessToken, initAuth, saveSession } from "./auth";
 import {
   collabWsUrl, configuredServer, createAccountInvite, createProject, parseInviteInput,
   previewAccountInvite, registerWithInvite, acceptProjectInvite, createProjectInvite,
-  extractSnapshot, fetchSnapshot, listMembers, listProjects, login, register,
+  createVersion, download, versions, type Version, extractSnapshot, fetchSnapshot, listMembers, listProjects, login, register,
   publishRelease, readWorkspaceMeta, writeWorkspaceMeta, type ProjectInfo, type WorkspaceMeta,
 } from "./projectClient";
 import { atomicWrite, hash, localPath } from "./localState";
@@ -134,8 +135,18 @@ function dispose(): void {
 }
 
 async function reserveFolder(name: string): Promise<vscode.Uri | undefined> {
-  const parents = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, openLabel: "Select parent folder" });
+  const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+  const defaultUri = root && await readWorkspaceMeta(root) ? vscode.Uri.joinPath(root, "..") : undefined;
+  const parents = await vscode.window.showOpenDialog({ defaultUri, canSelectFiles: false, canSelectFolders: true, canSelectMany: false, openLabel: "Select parent folder" });
   if (!parents?.[0]) return undefined;
+  let parent = fs.realpathSync(parents[0].fsPath);
+  while (true) {
+    if (fs.existsSync(path.join(parent, ".presentation", "workspace.json"))) {
+      throw new Error("Choose a folder outside the collaborative workspace");
+    }
+    if (parent === path.dirname(parent)) break;
+    parent = path.dirname(parent);
+  }
   const suggested = name.trim().replace(/[^\p{L}\p{N}_.-]+/gu, "-").replace(/^[.-]+|[.-]+$/g, "") || "presentation";
   const child = await vscode.window.showInputBox({ title: "Presentation folder", value: suggested,
     prompt: "Create a new child folder inside the selected parent",
@@ -152,12 +163,39 @@ async function downloadProject(server: string, project: ProjectInfo, folder?: vs
   if (!folder) return;
   const snap = await fetchSnapshot(server, project.id);
   await extractSnapshot(folder, snap, server);
+  atomicWrite(localPath(folder, ".presentation/yjs-state.bin", true), Buffer.from(snap.yjs_state, "base64"));
   const meta: WorkspaceMeta = { version: 2, server, projectId: project.id, lastKnownStructureRevision: snap.structure_revision };
   atomicWrite(localPath(folder, ".presentation/text-bases.json", true), JSON.stringify(Object.fromEntries(snap.files.map((f) => [f.path, f.content]))));
   initializeState(folder, meta, snap);
   // Metadata is written last: a failed download cannot auto-connect as a completed workspace.
   await writeWorkspaceMeta(folder, meta);
   await vscode.commands.executeCommand("vscode.openFolder", folder, { forceNewWindow: false });
+}
+
+async function pickVersion(meta: WorkspaceMeta, title: string, draft = false) {
+  const items: (vscode.QuickPickItem & { version?: Version })[] = (await versions(meta)).reverse().map(version => ({
+    label: `#${version.number} · ${version.name}`, version,
+    description: `${version.author} · ${new Date(version.created_at).toLocaleString()}`,
+  }));
+  if (draft) items.unshift({ label: "Current Draft" });
+  if (!items.length) { void vscode.window.showInformationMessage("Create a version first."); return; }
+  return vscode.window.showQuickPick(items, { title });
+}
+
+async function flushDraft(): Promise<void> {
+  if (!sync) throw new Error("Connect to the presentation first");
+  await sync.flush();
+}
+
+async function downloadPresentation(meta: WorkspaceMeta): Promise<void> {
+  const choice = await pickVersion(meta, "Download Presentation", true);
+  if (!choice) return;
+  if (!choice.version) await flushDraft();
+  const snapshot = await download(meta, choice.version);
+  const folder = await reserveFolder(snapshot.name + (choice.version ? `-v${choice.version.number}` : "-draft"));
+  if (!folder) return;
+  await extractSnapshot(folder, snapshot, meta.server);
+  void vscode.window.showInformationMessage(`Downloaded independent presentation to ${folder.fsPath}`);
 }
 
 async function create(): Promise<void> {
@@ -293,16 +331,23 @@ export function activate(context: vscode.ExtensionContext): void {
       const members = await listMembers(meta.server, meta.projectId);
       await vscode.window.showQuickPick(members.map((member) => ({ label: member.username, description: member.role })), { title: "Presentation: Members" });
     })),
+    command("presentation.download", () => workspaceAction(downloadPresentation)),
+    command("presentation.createVersion", () => workspaceAction(async (meta) => {
+      const name = await vscode.window.showInputBox({ title: "Create Version", prompt: "Version name",
+        validateInput: value => value.trim() && value.length <= 120 ? undefined : "Enter 1–120 characters" });
+      if (!name) return;
+      await flushDraft();
+      const version = await createVersion(meta, name.trim());
+      void vscode.window.showInformationMessage(`Created version #${version.number} · ${version.name}`);
+    })),
     command("presentation.publish", () => workspaceAction(async (meta) => {
-      if (!sync) throw new Error("Connect to the presentation first");
-      await sync.flush();
+      await flushDraft();
       const release = await publishRelease(meta.server, meta.projectId);
       await vscode.env.clipboard.writeText(`${meta.server}${release.public_path}`);
       void vscode.window.showInformationMessage(`Published. Link copied: ${meta.server}${release.public_path}`);
     })),
     command("presentation.openPreview", () => workspaceAction(async (meta) => {
-      if (!sync) throw new Error("Connect to the presentation first");
-      await sync.flush();
+      await flushDraft();
       await openPreview(meta);
     })),
   );

@@ -343,21 +343,42 @@ export async function fetchSnapshot(
   );
 }
 
+export type Version = { id: string; number: number; name: string; author: string; created_at: string; content_hash: string };
+type Bundle = Omit<Snapshot, "yjs_state" | "assets"> & {
+  assets: (Snapshot["assets"][number] & { data: string })[];
+};
+
+export function versions(meta: WorkspaceMeta): Promise<Version[]> {
+  return httpJson(`${meta.server}/api/projects/${meta.projectId}/versions`);
+}
+
+export function createVersion(meta: WorkspaceMeta, name: string): Promise<Version> {
+  return httpJson(`${meta.server}/api/projects/${meta.projectId}/versions`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, request_id: crypto.randomUUID() }),
+  });
+}
+
+export function download(meta: WorkspaceMeta, version?: Version): Promise<Bundle> {
+  const query = version ? `?version=${encodeURIComponent(version.id)}` : "";
+  return httpJson(`${meta.server}/api/projects/${meta.projectId}/download${query}`);
+}
+
 /** Extract only into a newly reserved child folder; every path is validated. */
-export async function extractSnapshot(folder: vscode.Uri, snap: Snapshot, server: string): Promise<void> {
+export async function extractSnapshot(folder: vscode.Uri, snap: Snapshot | Bundle, server: string): Promise<void> {
   for (const dir of snap.directories) fs.mkdirSync(localPath(folder, dir), { recursive: true });
-  for (const file of snap.files) {
+  for (const file of [...snap.files, ...snap.assets]) {
     const dest = localPath(folder, file.path);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, file.content, { flag: "wx" });
-  }
-  for (const asset of snap.assets) {
-    const data = await getAsset(server, snap.project_id, asset.path, asset.content_hash);
-    const dest = localPath(folder, asset.path);
+    const data = "content" in file ? Buffer.from(file.content)
+      : "data" in file && typeof file.data === "string" ? Buffer.from(file.data, "base64")
+      : await getAsset(server, snap.project_id, file.path, file.content_hash);
+    if ("size" in file && (data.length !== file.size || hash(data) !== file.content_hash)) {
+      throw new Error(`Damaged asset: ${file.path}`);
+    }
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, data, { flag: "wx" });
+    if (!fs.readFileSync(dest).equals(data)) throw new Error(`Incomplete download: ${file.path}`);
   }
-  atomicWrite(localPath(folder, ".presentation/yjs-state.bin", true), Buffer.from(snap.yjs_state, "base64"));
 }
 
 export async function sendOperations(server: string, projectId: string, base: number, operations: FsOperation[]): Promise<OperationsResult> {

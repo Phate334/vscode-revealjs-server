@@ -18,7 +18,7 @@ from vscode_revealjs_server.collaboration.manager import manager
 from vscode_revealjs_server.presentation import preview as preview_service
 from vscode_revealjs_server.presentation.publish import publish as publish_release
 from vscode_revealjs_server.presentation.publish import read_published
-from vscode_revealjs_server.projects import project_service
+from vscode_revealjs_server.projects import project_service, versions
 from vscode_revealjs_server.projects.service import (
     AssetConflict,
     FsRejected,
@@ -162,6 +162,34 @@ def get_snapshot(
     if snap is None:
         raise HTTPException(status_code=404, detail="project not found")
     return snap
+
+
+class VersionBody(CreateProjectBody):
+    request_id: str = Field(min_length=1, max_length=100)
+
+
+@app.post("/api/projects/{project_id}/versions")
+def create_version(project_id: str, body: VersionBody, user: CurrentUser) -> dict:
+    _forbid_unless_member(project_id, user["id"])
+    try:
+        return versions.save(project_id, body.name, user["username"], body.request_id)
+    except FsRejected as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/projects/{project_id}/versions")
+def list_versions(project_id: str, user: CurrentUser) -> list[dict]:
+    _forbid_unless_member(project_id, user["id"])
+    return versions.history(project_id)
+
+
+@app.get("/api/projects/{project_id}/download")
+def download(project_id: str, user: CurrentUser, version: str | None = None) -> dict:
+    _forbid_unless_member(project_id, user["id"])
+    try:
+        return versions.load(project_id, version) if version else versions.bundle(project_service.capture_workspace(project_id))
+    except FsRejected as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/projects/{project_id}/workspace/operations")

@@ -38,7 +38,8 @@ Or in VS Code: **Extensions → … → Install from VSIX…**
 2. Run **Create Presentation** or **Open Presentation**. Pick a parent directory and a new child folder. To join as an editor, choose **Open from link…** and paste the owner's presentation link.
 3. Edit the [presentation files](docs/collaborative-presentation-spec.md). Text syncs through Yjs even with Auto Save off. **Disconnect** keeps local editing and saving available.
 4. Use **Synchronization Details**, **Retry Synchronization** or **Resolve Conflict** to review pending changes.
-5. **Open Preview** starts a private ten-minute session. **Publish** creates an immutable release and copies the public link to the current version.
+5. **Create Version** saves a named, private copy of the synchronized draft. **Download Presentation** exports the draft or a version to a new folder outside the collaborative workspace. It includes sources, assets and Reveal.js without a live connection. Use your local Git tools on that copy.
+6. **Open Preview** starts a private ten-minute session. **Publish** creates an immutable release and copies the public link to the current version.
 
 Keep `.presentation/`: it holds durable text state and the offline journal. Keep private files outside the workspace or in a hidden folder such as `.private/`. All supported files, including unreferenced Markdown and JSON, are shared with project members.
 
