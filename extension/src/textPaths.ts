@@ -32,9 +32,5 @@ export function isCollaborativeTextPath(rel: string): boolean {
   if (IGNORE_PREFIXES.some((p) => n === p.slice(0, -1) || n.startsWith(p))) {
     return false;
   }
-  if (isBinaryPath(rel)) return false;
   return COLLAB_TEXT_EXT.has(suffix(rel));
 }
-
-/** Glob for FileSystemWatcher / findFiles covering collab text extensions. */
-export const COLLAB_TEXT_GLOB = "**/*.{md,css,html,yaml,yml,json}";

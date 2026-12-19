@@ -235,7 +235,7 @@ export class SyncController {
         if (!first.path || first.data === undefined) { block(first); continue; }
         const data = Buffer.from(first.data, "base64");
         try {
-          const result = await putAsset(this.meta.server, this.meta.projectId, first.path, data, this.client.clientId, first.assetRevision ?? 0);
+          const result = await putAsset(this.meta.server, this.meta.projectId, first.path, data, first.assetRevision ?? 0);
           this.state.remote[first.path] = { kind: "asset", hash: result.content_hash, revision: result.revision };
           this.journal.acknowledge(new Set([first.id]));
           this.clearConflict(first.path);

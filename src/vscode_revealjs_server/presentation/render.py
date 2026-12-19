@@ -1,16 +1,10 @@
-"""Shared Preview/Publish helpers: chapter asset URL rewrite.
-
-Projects are static sites: index.html owns Reveal.initialize + slide sections.
-Preview/Publish serve collaborative index.html as-is (no deck.yaml injection).
-Runtime assets live under project-relative runtime/ (vendored at create).
-New projects copy src/vscode_revealjs_server/runtimes/template/ as-is.
-"""
+"""Rewrite chapter-relative asset URLs for preview and published Markdown."""
 
 from __future__ import annotations
 
 import re
 
-# Relative URL rewrite in chapter markdown / HTML fragments (R2).
+# Relative URL rewrite in chapter markdown / HTML fragments.
 _MD_LINK = re.compile(r"(!?\[[^\]]*\]\()([^\s)]+)(\))")
 _HTML_ATTR = re.compile(
     r"(<(?:img|video|source|a)\b[^>]*?\b(?:src|href)\s*=\s*)([\"'])([^\"']+)\2",
@@ -30,21 +24,9 @@ def _is_relative_asset_url(url: str) -> bool:
     return True
 
 
-def rewrite_chapter_relative_urls(
-    text: str,
-    *,
-    project_id: str,
-    chapter: str,
-    url_prefix: str | None = None,
-) -> str:
-    """Rewrite relative img/video/source/a (and md links) to absolute chapter URLs.
-
-    Reveal's markdown plugin resolves relative URLs against the HTML page,
-    not the markdown file. Preview pages live at `/preview/{id}/`; Publish
-    passes `url_prefix=/releases/{release_id}` so frozen markdown stays immutable.
-    """
-    prefix = url_prefix if url_prefix is not None else f"/preview/{project_id}"
-    prefix = prefix.rstrip("/")
+def rewrite_chapter_relative_urls(text: str, path: str, prefix: str) -> str:
+    """Reveal resolves Markdown assets against the page, so include the chapter path."""
+    chapter = path.rpartition("/")[0]
     if chapter:
         prefix = f"{prefix}/{chapter}"
 

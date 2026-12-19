@@ -6,7 +6,7 @@ import { bindCollaborativeDocuments, type DocumentsBinding } from "./documentBin
 import { clearSession, getAccessToken, initAuth, saveSession } from "./auth";
 import {
   collabWsUrl, configuredServer, createAccountInvite, createProject, parseInviteInput,
-  parsePresentationLink, previewAccountInvite, registerWithInvite, acceptProjectInvite, createProjectInvite,
+  previewAccountInvite, registerWithInvite, acceptProjectInvite, createProjectInvite,
   extractSnapshot, fetchSnapshot, listMembers, listProjects, login, register,
   publishRelease, readWorkspaceMeta, writeWorkspaceMeta, type ProjectInfo, type WorkspaceMeta,
 } from "./projectClient";
@@ -186,7 +186,7 @@ async function open(): Promise<void> {
   else if (chosen?.project) await downloadProject(server, chosen.project);
 }
 
-async function openFromLink(server = configuredServer()): Promise<void> {
+async function openFromLink(server: string): Promise<void> {
   const input = await vscode.window.showInputBox({
     title: "Presentation: Open Presentation",
     prompt: "Paste presentation link",
@@ -194,13 +194,13 @@ async function openFromLink(server = configuredServer()): Promise<void> {
     ignoreFocusOut: true,
   });
   if (!input) return;
-  const parsed = parsePresentationLink(input, server);
+  const parsed = parseInviteInput(input, server, "Presentation");
   if (!(await requireSession(parsed.server))) return;
   const project = await acceptProjectInvite(parsed.server, parsed.token);
   await downloadProject(parsed.server, project);
 }
 
-async function acceptInvitation(server = configuredServer()): Promise<void> {
+async function acceptInvitation(): Promise<void> {
   const input = await vscode.window.showInputBox({
     title: "Presentation: Accept Invitation",
     prompt: "Paste account invite link",
@@ -208,8 +208,8 @@ async function acceptInvitation(server = configuredServer()): Promise<void> {
     ignoreFocusOut: true,
   });
   if (!input) return;
-  const parsed = parseInviteInput(input, server);
-  server = parsed.server;
+  const parsed = parseInviteInput(input, configuredServer(), "Invitation");
+  const server = parsed.server;
   await previewAccountInvite(server, parsed.token);
   if (await getAccessToken(server)) {
     void vscode.window.showInformationMessage("This link only creates an account. You are already signed in.");
@@ -225,7 +225,7 @@ async function createInviteLink(): Promise<void> {
   const server = configuredServer();
   if (!(await requireSession(server))) return;
   const invite = await createAccountInvite(server);
-  const link = invite.url ?? `${server.replace(/\/$/, "")}/join#${encodeURIComponent(invite.token)}`;
+  const link = invite.url ?? `${server}/join#${encodeURIComponent(invite.token)}`;
   await vscode.env.clipboard.writeText(link);
   void vscode.window.showInformationMessage("Account invite link copied. They run Accept Invitation, paste the link, then choose a username and password.");
 }
@@ -264,7 +264,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   context.subscriptions.push(statusItem,
     command("revealjsCollab.connect", () => connect()),
-    command("revealjsCollab.disconnect", () => disconnect()),
+    command("revealjsCollab.disconnect", disconnect),
     command("presentation.undo", () => binding?.undo()), command("presentation.redo", () => binding?.redo()),
     command("presentation.syncDetails", () => sync?.showDetails()),
     command("presentation.retrySync", () => sync?.reconcileFromLocal("retry")),
@@ -280,10 +280,10 @@ export function activate(context: vscode.ExtensionContext): void {
       const server = meta?.server ?? configuredServer();
       if (await registerAccount(server) && meta) await connect(false);
     }),
-    command("presentation.signOut", () => signOut()),
+    command("presentation.signOut", signOut),
     command("presentation.createProject", create), command("presentation.openProject", open),
-    command("presentation.acceptInvitation", () => acceptInvitation()),
-    command("presentation.shareProject", () => createInviteLink()),
+    command("presentation.acceptInvitation", acceptInvitation),
+    command("presentation.shareProject", createInviteLink),
     command("presentation.copyLink", () => workspaceAction(async (meta) => {
       const invite = await createProjectInvite(meta.server, meta.projectId);
       await vscode.env.clipboard.writeText(invite.url);

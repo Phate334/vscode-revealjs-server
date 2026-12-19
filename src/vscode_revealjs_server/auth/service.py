@@ -179,18 +179,12 @@ def _tokens(name: str, row: dict[str, str], *, created: bool | None = None) -> d
 
 
 def register(username: str, password: str) -> dict[str, Any]:
-    """Create the first account. Later accounts use an invite.
-
-    Raises RegistrationClosed when any user already exists, UserExists if the name is taken.
-    """
+    """Create the first account. Later accounts use an invite."""
     name, password = _check(username, password)
     _check_new_password(password)
     with _LOCK:
-        users = _load()
-        if users:
+        if _load():
             raise RegistrationClosed()
-        if name in users:
-            raise UserExists(name)
         row = _insert(name, password)
         _save()
     return _tokens(name, row)

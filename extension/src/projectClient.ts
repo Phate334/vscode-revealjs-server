@@ -5,8 +5,8 @@ import { getAccessToken } from "./auth";
 import { atomicWrite, hash, localPath } from "./localState";
 import type { FsOperation, OperationsResult } from "./collaborationClient";
 
-export const DEFAULT_SERVER = "http://127.0.0.1:8000";
-export function normalizeServer(server: string): string {
+const DEFAULT_SERVER = "http://127.0.0.1:8000";
+function normalizeServer(server: string): string {
   const url = new URL(server);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash
       || (url.pathname !== "/" && url.pathname !== "")) throw new Error("Server URL must be an HTTP(S) origin");
@@ -37,7 +37,7 @@ export type Snapshot = {
   name: string;
   structure_revision: number;
   yjs_state: string;
-  /** Workspace content fingerprint (B4); optional for older servers. */
+  /** Workspace content fingerprint; optional for older servers. */
   content_hash?: string;
   directories: string[];
   files: { path: string; content: string }[];
@@ -57,10 +57,7 @@ async function authFetch(url: string, init?: RequestInit): Promise<Response> {
 }
 
 export async function collabWsUrl(server: string, projectId: string): Promise<string> {
-  const base = server.replace(/\/$/, "");
-  const ws = base.startsWith("https")
-    ? base.replace(/^https/, "wss")
-    : base.replace(/^http/, "ws");
+  const ws = server.replace(/^http/, "ws");
   const token = await getAccessToken(server);
   const q = token ? `?access_token=${encodeURIComponent(token)}` : "";
   return `${ws}/api/projects/${encodeURIComponent(projectId)}/collaboration${q}`;
@@ -106,10 +103,7 @@ async function httpJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-
-export { isBinaryPath, isCollaborativeTextPath } from "./textPaths";
-
-export type AssetPutResult = {
+type AssetPutResult = {
   path: string;
   content_hash: string;
   size: number;
@@ -117,7 +111,7 @@ export type AssetPutResult = {
   structure_revision: number;
 };
 
-/** Server 409 AssetConflict payload (#9). */
+/** Server 409 AssetConflict payload. */
 export class AssetConflictError extends Error {
   readonly path: string;
   readonly contentHash: string;
@@ -139,25 +133,19 @@ export class AssetConflictError extends Error {
   }
 }
 
+function assetUrl(server: string, projectId: string, relPath: string): string {
+  const path = relPath.split("/").map(encodeURIComponent).join("/");
+  return `${server}/api/projects/${encodeURIComponent(projectId)}/assets/${path}`;
+}
+
 export async function putAsset(
   server: string,
   projectId: string,
   relPath: string,
   data: Uint8Array,
-  clientId?: string,
-  baseRevision?: number,
-  force?: boolean,
+  baseRevision: number,
 ): Promise<AssetPutResult> {
-  const base = server.replace(/\/$/, "");
-  const params = new URLSearchParams();
-  if (clientId) params.set("client_id", clientId);
-  if (typeof baseRevision === "number") params.set("base_revision", String(baseRevision));
-  if (force) params.set("force", "true");
-  const q = params.toString() ? `?${params.toString()}` : "";
-  const url = `${base}/api/projects/${encodeURIComponent(projectId)}/assets/${relPath
-    .split("/")
-    .map(encodeURIComponent)
-    .join("/")}${q}`;
+  const url = `${assetUrl(server, projectId, relPath)}?base_revision=${baseRevision}`;
   const res = await authFetch(url, {
     method: "PUT",
     headers: { "Content-Type": "application/octet-stream" },
@@ -195,11 +183,7 @@ export async function getAsset(
   relPath: string,
   expectedHash?: string,
 ): Promise<Uint8Array> {
-  const base = server.replace(/\/$/, "");
-  const url = `${base}/api/projects/${encodeURIComponent(projectId)}/assets/${relPath
-    .split("/")
-    .map(encodeURIComponent)
-    .join("/")}${expectedHash ? `?content_hash=${encodeURIComponent(expectedHash)}` : ""}`;
+  const url = `${assetUrl(server, projectId, relPath)}${expectedHash ? `?content_hash=${encodeURIComponent(expectedHash)}` : ""}`;
   const res = await authFetch(url);
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -214,8 +198,7 @@ export async function createProject(
   server: string,
   name: string,
 ): Promise<ProjectInfo> {
-  const base = server.replace(/\/$/, "");
-  return httpJson<ProjectInfo>(`${base}/api/projects`, {
+  return httpJson<ProjectInfo>(`${server}/api/projects`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name }),
@@ -226,12 +209,11 @@ export async function listProjects(
   server: string,
   scope?: "owned" | "shared",
 ): Promise<ProjectInfo[]> {
-  const base = server.replace(/\/$/, "");
   const q = scope ? `?scope=${scope}` : "";
-  return httpJson<ProjectInfo[]>(`${base}/api/projects${q}`);
+  return httpJson<ProjectInfo[]>(`${server}/api/projects${q}`);
 }
 
-export type LoginResult = {
+type LoginResult = {
   access_token: string;
   refresh_token: string;
   user: { id: string; username: string };
@@ -244,8 +226,7 @@ async function postCredentials(
   password: string,
   failed: string,
 ): Promise<LoginResult> {
-  const base = server.replace(/\/$/, "");
-  const response = await fetch(`${base}${path}`, {
+  const response = await fetch(`${server}${path}`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password }),
   });
@@ -271,7 +252,7 @@ export async function register(server: string, username: string, password: strin
   return postCredentials(server, "/api/auth/register", username, password, "Register failed");
 }
 
-export type AccountInvite = {
+type AccountInvite = {
   id: string;
   token: string;
   created_at: string;
@@ -280,15 +261,13 @@ export type AccountInvite = {
 };
 
 export async function createAccountInvite(server: string): Promise<AccountInvite> {
-  const base = server.replace(/\/$/, "");
-  return httpJson<AccountInvite>(`${base}/api/account-invites`, { method: "POST" });
+  return httpJson<AccountInvite>(`${server}/api/account-invites`, { method: "POST" });
 }
 
 /** Invite token creates a new account only. Existing usernames are rejected. */
 export async function registerWithInvite(server: string, token: string, username: string, password: string): Promise<LoginResult> {
-  const base = server.replace(/\/$/, "");
   return postCredentials(
-    base,
+    server,
     `/api/account-invites/${encodeURIComponent(token)}/register`,
     username,
     password,
@@ -297,28 +276,26 @@ export async function registerWithInvite(server: string, token: string, username
 }
 
 export async function previewAccountInvite(server: string, token: string): Promise<{ valid: boolean }> {
-  return httpJson(`${server.replace(/\/$/, "")}/api/account-invites/${encodeURIComponent(token)}`);
+  return httpJson(`${server}/api/account-invites/${encodeURIComponent(token)}`);
 }
 
-export type ProjectInvite = { project_id: string; name: string; role: string; url: string };
+type ProjectInvite = { project_id: string; name: string; role: string; url: string };
 
 /** Owner-only. URL is `{origin}/open#{token}` and adds an editor when accepted. */
 export async function createProjectInvite(server: string, projectId: string): Promise<ProjectInvite> {
-  const base = server.replace(/\/$/, "");
-  return httpJson<ProjectInvite>(`${base}/api/projects/${encodeURIComponent(projectId)}/invites`, { method: "POST" });
+  return httpJson<ProjectInvite>(`${server}/api/projects/${encodeURIComponent(projectId)}/invites`, { method: "POST" });
 }
 
 /** Idempotent. Returns the project, including when the caller is already owner or editor. */
 export async function acceptProjectInvite(server: string, token: string): Promise<ProjectInfo> {
-  const base = server.replace(/\/$/, "");
-  return httpJson<ProjectInfo>(`${base}/api/project-invites/${encodeURIComponent(token)}/accept`, { method: "POST" });
+  return httpJson<ProjectInfo>(`${server}/api/project-invites/${encodeURIComponent(token)}/accept`, { method: "POST" });
 }
 
 /** Invite link, legacy JSON `{server, token}`, or a bare token (uses fallbackServer). */
-export function parseInviteInput(input: string, fallbackServer: string): { server: string; token: string } {
+export function parseInviteInput(input: string, fallbackServer: string, kind: "Invitation" | "Presentation"): { server: string; token: string } {
   const raw = input.trim();
-  if (!raw) throw new Error("Invitation link required");
-  if (raw.startsWith("{")) {
+  if (!raw) throw new Error(`${kind} link required`);
+  if (kind === "Invitation" && raw.startsWith("{")) {
     const invite = JSON.parse(raw) as { server?: string; token?: string };
     if (!invite.server || !invite.token) throw new Error("Invitation must include a server and token");
     return { server: normalizeServer(invite.server), token: invite.token.trim() };
@@ -327,22 +304,21 @@ export function parseInviteInput(input: string, fallbackServer: string): { serve
     const url = new URL(raw);
     const fromHash = url.hash.length > 1 ? decodeURIComponent(url.hash.slice(1)) : "";
     const token = (fromHash || url.searchParams.get("token") || "").trim();
-    if (!token) throw new Error("Invitation link is missing a token");
+    if (!token) throw new Error(`${kind} link is missing a token`);
     return { server: normalizeServer(url.origin), token };
   }
   return { server: normalizeServer(fallbackServer), token: raw };
 }
 
-export type MemberInfo = { user_id: string; username: string; role: string };
+type MemberInfo = { user_id: string; username: string; role: string };
 
 export async function listMembers(server: string, projectId: string): Promise<MemberInfo[]> {
-  const base = server.replace(/\/$/, "");
   return httpJson<MemberInfo[]>(
-    `${base}/api/projects/${encodeURIComponent(projectId)}/members`,
+    `${server}/api/projects/${encodeURIComponent(projectId)}/members`,
   );
 }
 
-export type ReleaseInfo = {
+type ReleaseInfo = {
   id: string;
   public_path: string;
   release_path: string;
@@ -352,9 +328,8 @@ export type ReleaseInfo = {
 };
 
 export async function publishRelease(server: string, projectId: string): Promise<ReleaseInfo> {
-  const base = server.replace(/\/$/, "");
   return httpJson<ReleaseInfo>(
-    `${base}/api/projects/${encodeURIComponent(projectId)}/publish`,
+    `${server}/api/projects/${encodeURIComponent(projectId)}/publish`,
     { method: "POST" },
   );
 }
@@ -363,9 +338,8 @@ export async function fetchSnapshot(
   server: string,
   projectId: string,
 ): Promise<Snapshot> {
-  const base = server.replace(/\/$/, "");
   return httpJson<Snapshot>(
-    `${base}/api/projects/${encodeURIComponent(projectId)}/snapshot`,
+    `${server}/api/projects/${encodeURIComponent(projectId)}/snapshot`,
   );
 }
 
@@ -395,20 +369,6 @@ export async function sendOperations(server: string, projectId: string, base: nu
   if (response.status === 409 && body.detail?.results) return body.detail;
   if (!response.ok) throw new Error(`Workspace command failed (${response.status})`);
   return body;
-}
-
-/** `{origin}/open#{token}`, `?token=`, or a bare invite token (uses fallbackServer). */
-export function parsePresentationLink(input: string, fallbackServer: string): { server: string; token: string } {
-  const raw = input.trim();
-  if (!raw) throw new Error("Presentation link required");
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
-    const url = new URL(raw);
-    const fromHash = url.hash.length > 1 ? decodeURIComponent(url.hash.slice(1)) : "";
-    const token = (fromHash || url.searchParams.get("token") || "").trim();
-    if (!token) throw new Error("Presentation link is missing a token");
-    return { server: normalizeServer(url.origin), token };
-  }
-  return { server: normalizeServer(fallbackServer), token: raw };
 }
 
 export async function previewSession(server: string, projectId: string): Promise<{ url: string; expires_at: number }> {

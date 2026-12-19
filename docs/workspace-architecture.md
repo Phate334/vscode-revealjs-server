@@ -1,6 +1,6 @@
 # Workspace architecture
 
-Current workspace synchronization, onboarding, preview access, and protocol behavior. Supersedes the matching sections of `collaborative-presentation-spec.md` where they conflict.
+See the [presentation format](collaborative-presentation-spec.md) and [account permissions](account-invite.md).
 
 ## State ownership
 
@@ -29,11 +29,11 @@ Single-node PoC ceilings remain: local filesystem storage, process-local locks, 
 
 ## Onboarding and authentication
 
-Create and Open both select a parent, exclusively reserve a new child directory, download the snapshot and write workspace metadata last. Existing children are refused. Open Presentation lists owned projects and projects shared with you, and can open `{origin}/open#{invite_token}`. That link adds the signed-in user as an editor. An account invite (`{origin}/join#{token}`) only registers a user. `POST /api/auth/register` works only while there are zero users (password at least 8 characters) and returns 403 after that. The owner can read, write, share, and publish; an editor can read, write, and preview. A project id alone is not access. The collaboration socket is not opened without a session; close codes 4401 and 4403 do not reconnect.
+Create and Open both select a parent, exclusively reserve a new child directory, download the snapshot and write workspace metadata last. Existing children are refused.
 
 `presentation.serverUrl` is the server origin for new actions. Existing workspaces use their recorded origin. Sessions and refresh operations are isolated by origin; commands sign in and resume the original action when needed.
 
-Preview requires a ten-minute project-scoped session. The signed URL bootstraps an HttpOnly, path-scoped cookie, then redirects to remove the token from the URL. HTML, assets, runtime files and the preview fingerprint endpoint all require that session. Responses use `private, no-store`; preview polling stops when authorization expires. Published releases and slug URLs remain public and immutable.
+Preview requires a ten-minute project-scoped session. The signed URL bootstraps an HttpOnly, path-scoped cookie, then redirects to remove the token from the URL. HTML, assets, runtime files and the preview fingerprint endpoint all require that session. Responses use `private, no-store`; preview polling stops when authorization expires. Release URLs remain immutable. The public slug points to the current release.
 
 ## Protocol v2
 
@@ -56,9 +56,3 @@ Durable filesystem commands use `POST /api/projects/{id}/workspace/operations`:
 Commands support `mkdir`, `create`, `delete`, `rename`, `move` and `write` (existing non-collaborative text only). Stable operation IDs deduplicate retries; reusing an ID for a different request is rejected. IDs are durable HTTP receipts, not WebSocket acknowledgement waiters.
 
 A successful response contains `structure_revision` and ordered `results`. A rejected batch returns HTTP 409 with `detail.results` containing the committed prefix and `detail.failed` naming the first failed index. The suffix is not applied. Committed operations are broadcast to all connected clients. Binary PUT/GET remains HTTP with asset revisions and `asset.changed` notifications.
-
-Account invites use `POST /api/account-invites` and `POST /api/account-invites/{token}/register`. Presentation links use `GET /api/projects/{id}/link`. Private preview sessions use `POST /api/projects/{id}/preview-session`.
-
-## Versioning
-
-Canonical package version is `pyproject.toml` (currently `0.1.4rc1`). Compose image tags use that full version. The VS Code manifest uses numeric `0.1.4`; RC VSIX filenames keep the `rcN` suffix. Tag `v0.1.3` published the VSIX and image tags `0.1.3` and `latest`. RC builds keep the `rcN` suffix in tags/filenames, use `--pre-release`, and must not move stable `latest`. See `AGENTS.md` for release rules.

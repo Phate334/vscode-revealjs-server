@@ -1,4 +1,4 @@
-"""FastAPI helpers: require access JWT (M3)."""
+"""FastAPI helpers: require access JWT."""
 
 from __future__ import annotations
 

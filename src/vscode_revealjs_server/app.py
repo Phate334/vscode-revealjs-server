@@ -26,6 +26,8 @@ from vscode_revealjs_server.projects.service import (
 
 app = FastAPI(title="vscode-revealjs-server")
 
+CurrentUser = Annotated[dict[str, str], Depends(require_user)]
+
 
 class WorkspaceOperation(BaseModel):
     model_config = {"extra": "forbid"}
@@ -56,17 +58,10 @@ class RefreshBody(BaseModel):
 
 
 def _forbid_unless_member(project_id: str, user_id: str) -> None:
-    """Member (owner or editor). Missing project is 404; everyone else is 403."""
+    """Owners and editors can both read and write."""
     if project_service.get(project_id) is None:
         raise HTTPException(status_code=404, detail="project not found")
     if not project_service.can_read(project_id, user_id):
-        raise HTTPException(status_code=403, detail="not a project member")
-
-
-def _forbid_unless_writer(project_id: str, user_id: str) -> None:
-    """Owner and editor may write."""
-    _forbid_unless_member(project_id, user_id)
-    if not project_service.can_write(project_id, user_id):
         raise HTTPException(status_code=403, detail="not a project member")
 
 
@@ -90,8 +85,6 @@ def auth_register(body: LoginBody) -> dict:
         return auth_service.register(body.username, body.password)
     except auth_service.RegistrationClosed:
         raise HTTPException(status_code=403, detail="registration is closed")
-    except auth_service.UserExists:
-        raise HTTPException(status_code=409, detail="username already registered")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -117,14 +110,14 @@ def auth_refresh(body: RefreshBody) -> dict:
 
 
 @app.get("/api/auth/me")
-def auth_me(user: Annotated[dict[str, str], Depends(require_user)]) -> dict:
+def auth_me(user: CurrentUser) -> dict:
     return user
 
 
 @app.post("/api/projects")
 def create_project(
     body: CreateProjectBody,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> dict:
     try:
         return project_service.create(
@@ -138,7 +131,7 @@ def create_project(
 
 @app.get("/api/projects")
 def list_projects(
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
     scope: str | None = Query(default=None),
 ) -> list[dict]:
     """scope=owned | shared. Omit for every project the caller belongs to."""
@@ -150,7 +143,7 @@ def list_projects(
 @app.get("/api/projects/{project_id}")
 def get_project(
     project_id: str,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> dict:
     _forbid_unless_member(project_id, user["id"])
     meta = project_service.get(project_id, user_id=user["id"])
@@ -161,7 +154,7 @@ def get_project(
 @app.get("/api/projects/{project_id}/snapshot")
 def get_snapshot(
     project_id: str,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> dict:
     _forbid_unless_member(project_id, user["id"])
     snap = project_service.snapshot(project_id)
@@ -173,9 +166,9 @@ def get_snapshot(
 @app.post("/api/projects/{project_id}/workspace/operations")
 async def workspace_operations(
     project_id: str, body: WorkspaceOperationsBody,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> dict:
-    _forbid_unless_writer(project_id, user["id"])
+    _forbid_unless_member(project_id, user["id"])
     result = await manager.apply_operations(
         project_id,
         [operation.model_dump(by_alias=True, exclude_none=True) for operation in body.operations],
@@ -189,7 +182,7 @@ async def workspace_operations(
 @app.get("/api/projects/{project_id}/members")
 def get_members(
     project_id: str,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> list[dict]:
     _forbid_unless_member(project_id, user["id"])
     members = project_service.list_members(project_id)
@@ -203,17 +196,16 @@ async def put_asset(
     project_id: str,
     asset_path: str,
     request: Request,
-    user: Annotated[dict[str, str], Depends(require_user)],
-    client_id: str | None = Query(default=None),
+    user: CurrentUser,
     base_revision: int | None = Query(default=None),
     force: bool = Query(default=False),
 ) -> dict:
-    """Upload / replace a binary asset with optimistic concurrency (#9).
+    """Upload / replace a binary asset with optimistic concurrency.
 
     When the path already exists, base_revision must match stored asset revision
     unless force=true. Mismatch → 409 AssetConflict.
     """
-    _forbid_unless_writer(project_id, user["id"])
+    _forbid_unless_member(project_id, user["id"])
     body = await request.body()
     try:
         rev, info = project_service.put_asset(
@@ -233,7 +225,6 @@ async def put_asset(
         revision=rev,
         content_hash=info["content_hash"],
         size=info["size"],
-        exclude_client_id=client_id,
     )
     return {"structure_revision": rev, **info}
 
@@ -242,7 +233,7 @@ async def put_asset(
 def get_asset(
     project_id: str,
     asset_path: str,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
     content_hash: str | None = Query(default=None),
 ) -> Response:
     _forbid_unless_member(project_id, user["id"])
@@ -290,20 +281,13 @@ async def collaboration_ws(
         await websocket.close(code=4403, reason="not a project member")
         return
     can_write = project_service.can_write(project_id, user["id"])
-    await manager.handle(websocket, project_id, user_id=user["id"], can_write=can_write)
+    await manager.handle(websocket, project_id, can_write=can_write)
 
 
-
-def _invite_url(request: Request, token: str) -> str:
-    """Account-invite link. Token stays in the fragment so a browser does not send it."""
+def _invite_url(request: Request, action: Literal["join", "open"], token: str) -> str:
+    """Keep tokens in the fragment so browsers omit them from requests."""
     base = str(request.base_url).rstrip("/")
-    return f"{base}/join#{quote(token, safe='')}"
-
-
-def _presentation_url(request: Request, token: str) -> str:
-    """Presentation invite. Token stays in the fragment so a browser does not send it."""
-    base = str(request.base_url).rstrip("/")
-    return f"{base}/open#{quote(token, safe='')}"
+    return f"{base}/{action}#{quote(token, safe='')}"
 
 
 @app.get("/join", response_class=HTMLResponse)
@@ -331,12 +315,11 @@ def open_hint() -> HTMLResponse:
 @app.post("/api/account-invites", status_code=201)
 def post_account_invite(
     request: Request,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    _user: CurrentUser,
 ) -> dict:
     """Signed-in user creates a reusable account-registration link. No project required."""
-    _ = user
     invite = auth_service.create_account_invite()
-    invite["url"] = _invite_url(request, invite["token"])
+    invite["url"] = _invite_url(request, "join", invite["token"])
     return invite
 
 
@@ -372,7 +355,7 @@ def _mint_presentation_link(project_id: str, request: Request, user: dict[str, s
         "project_id": project_id,
         "name": meta["name"],
         "role": minted["role"],
-        "url": _presentation_url(request, minted["token"]),
+        "url": _invite_url(request, "open", minted["token"]),
     }
 
 
@@ -380,7 +363,7 @@ def _mint_presentation_link(project_id: str, request: Request, user: dict[str, s
 def post_project_invite(
     project_id: str,
     request: Request,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> dict:
     return _mint_presentation_link(project_id, request, user)
 
@@ -389,7 +372,7 @@ def post_project_invite(
 def get_project_link(
     project_id: str,
     request: Request,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> dict:
     return _mint_presentation_link(project_id, request, user)
 
@@ -397,7 +380,7 @@ def get_project_link(
 @app.post("/api/project-invites/{token}/accept")
 def accept_project_invite(
     token: str,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> dict:
     """Signed-in user becomes an editor. Idempotent; an owner is not downgraded."""
     got = project_service.accept_project_invite(token, user["id"], user["username"])
@@ -409,7 +392,7 @@ def accept_project_invite(
 @app.post("/api/projects/{project_id}/publish")
 def post_publish(
     project_id: str,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> dict:
     """Publish command: snapshot collaborative state into an immutable release. Owner only."""
     _forbid_unless_owner(project_id, user["id"])
@@ -422,7 +405,7 @@ def post_publish(
 @app.get("/api/projects/{project_id}/releases")
 def get_releases(
     project_id: str,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> list[dict]:
     _forbid_unless_member(project_id, user["id"])
     rows = project_service.list_releases(project_id)
@@ -435,7 +418,7 @@ def get_releases(
 def get_release(
     project_id: str,
     release_id: str,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> dict:
     _forbid_unless_member(project_id, user["id"])
     row = project_service.get_release(project_id, release_id)
@@ -449,7 +432,7 @@ def get_release(
 @app.get("/api/releases/{release_id}")
 def get_release_global(
     release_id: str,
-    user: Annotated[dict[str, str], Depends(require_user)],
+    user: CurrentUser,
 ) -> dict:
     """Release resource by id (caller must be a member of the owning project)."""
     row = project_service.get_release_global(release_id)
@@ -509,7 +492,7 @@ PREVIEW_TTL_SECONDS = 600
 
 @app.post("/api/projects/{project_id}/preview-session")
 def preview_session(
-    project_id: str, user: Annotated[dict[str, str], Depends(require_user)],
+    project_id: str, user: CurrentUser,
 ) -> dict:
     _forbid_unless_member(project_id, user["id"])
     expires = int(time.time()) + PREVIEW_TTL_SECONDS

@@ -11,19 +11,7 @@
     "Other"
   ],
   "activationEvents": [
-    "onCommand:revealjsCollab.connect",
-    "workspaceContains:.presentation/workspace.json",
-    "onCommand:presentation.createProject",
-    "onCommand:presentation.openProject",
-    "onCommand:presentation.openPreview",
-    "onCommand:presentation.signIn",
-    "onCommand:presentation.signOut",
-    "onCommand:presentation.register",
-    "onCommand:presentation.shareProject",
-    "onCommand:presentation.copyLink",
-    "onCommand:presentation.projectMembers",
-    "onCommand:presentation.publish",
-    "onCommand:presentation.acceptInvitation"
+    "workspaceContains:.presentation/workspace.json"
   ],
   "main": "./out/extension.js",
   "contributes": {

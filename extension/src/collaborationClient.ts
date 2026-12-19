@@ -47,7 +47,7 @@ export class CollaborationClient {
     }
   };
 
-  constructor(readonly clientId: string, private readonly socketUrl: () => Promise<string>, revision = 0) {
+  constructor(private readonly clientId: string, private readonly socketUrl: () => Promise<string>, revision = 0) {
     this.lastKnownStructureRevision = revision;
     this.structureRevision = revision;
     this.doc.on("update", this.outgoing);

@@ -20,30 +20,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: ver
-        name: Fail unless tag vX.Y.Z matches pyproject.toml
+        name: Verify release tag and derive package versions
         run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          case "$TAG" in
-            v[0-9]*) ;;
-            *) echo "Unexpected tag format: $TAG (expected vX.Y.Z)"; exit 1 ;;
-          esac
-          EXPECTED="${TAG#v}"
-          PY_VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          if [ "$EXPECTED" != "$PY_VERSION" ]; then
-            echo "::error::Tag $TAG does not match pyproject.toml version $PY_VERSION (expected v$PY_VERSION)"
-            exit 1
-          fi
-          echo "version=$PY_VERSION" >> "$GITHUB_OUTPUT"
           python3 - <<'PYVER'
           import os, re, tomllib
           version = tomllib.load(open('pyproject.toml', 'rb'))['project']['version']
+          if os.environ['GITHUB_REF_NAME'] != f'v{version}':
+              raise SystemExit(f'Expected tag v{version}')
           match = re.fullmatch(r'(\d+\.\d+\.\d+)(rc\d+)?', version)
           if not match:
               raise SystemExit('Expected X.Y.Z or X.Y.ZrcN')
           prerelease = bool(match.group(2))
           image = 'ghcr.io/phate334/vscode-revealjs-server'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f'version={version}\n')
               out.write(f'extension_version={match.group(1)}\n')
               out.write(f'prerelease={str(prerelease).lower()}\n')
               out.write('image_tags<<TAGS\n')
@@ -63,24 +53,10 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: extension/package-lock.json
-      - name: Sync extension/package.json version
-        env:
-          VERSION: ${{ needs.verify-version.outputs.extension_version }}
-        run: |
-          python3 -c "
-          import json, os
-          path = 'extension/package.json'
-          with open(path) as f:
-              pkg = json.load(f)
-          pkg['version'] = os.environ['VERSION']
-          with open(path, 'w') as f:
-              json.dump(pkg, f, indent=2)
-              f.write('\n')
-          print(f\"extension/package.json version -> {pkg['version']}\")
-          "
       - name: Build VSIX
         working-directory: extension
         run: |
+          npm pkg set version="${{ needs.verify-version.outputs.extension_version }}"
           npm ci
           npm run compile
           FLAGS=()

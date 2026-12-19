@@ -1,12 +1,4 @@
-"""Publish an immutable self-contained release from collaborative state.
-
-Projects are static sites: freeze collaborative text (including index.html),
-copy binary assets and project-local runtime/ into the release directory.
-
-Storage (Phase 1; supersedes decision #10):
-- Full tree copy into releases/{id}/ (text + binaries + runtime/).
-- No shared /runtimes HTTP registry, no content-addressed blobs/, no assets.json.
-"""
+"""Freeze collaborative text, assets and the project runtime in an immutable release."""
 
 from __future__ import annotations
 
@@ -22,11 +14,6 @@ from vscode_revealjs_server.projects.service import (
     _now,
     project_service,
 )
-
-
-def _chapter_of(rel: str) -> str:
-    parent = Path(rel).parent.as_posix()
-    return "" if parent == "." else parent
 
 
 def publish(project_id: str) -> dict[str, Any]:
@@ -51,12 +38,7 @@ def publish(project_id: str) -> dict[str, Any]:
             rel = row["path"]
             content = row["content"]
             if rel.endswith(".md"):
-                content = rewrite_chapter_relative_urls(
-                    content,
-                    project_id=project_id,
-                    chapter=_chapter_of(rel),
-                    url_prefix=asset_base,
-                )
+                content = rewrite_chapter_relative_urls(content, rel, asset_base)
             dest = staging / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(content, encoding="utf-8")

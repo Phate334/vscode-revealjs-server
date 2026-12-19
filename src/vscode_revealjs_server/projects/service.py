@@ -1,7 +1,7 @@
 """Filesystem-backed project create/list/get + workspace snapshot + fs ops + assets + members.
 
 ponytail: local dir store (no Postgres). Ceiling: single-node members in meta.json.
-Upgrade: §18.1 project tables + membership DB (post-MVP).
+Upgrade: store projects and memberships in a shared database.
 """
 
 from __future__ import annotations
@@ -51,7 +51,6 @@ _BINARY_EXT = frozenset({
     ".woff2",
 })
 
-# MVP roles (§18.1 project_members.role)
 ROLE_OWNER = "owner"
 ROLE_EDITOR = "editor"
 
@@ -70,7 +69,6 @@ def is_binary_rel(rel: str) -> bool:
     return Path(rel).suffix.lower() in _BINARY_EXT
 
 
-# Collaborative text CRDT bindings (spec §9; YAGNI subset — not every non-binary).
 _COLLAB_TEXT_EXT = frozenset({".md", ".css", ".html", ".yaml", ".yml", ".json"})
 _COLLAB_IGNORE_PREFIXES = (
     ".presentation/",
@@ -86,8 +84,6 @@ def is_collaborative_text_rel(rel: str) -> bool:
     n = rel.replace("\\", "/")
     if any(n == p.rstrip("/") or n.startswith(p) for p in _COLLAB_IGNORE_PREFIXES):
         return False
-    if is_binary_rel(rel):
-        return False
     return Path(rel).suffix.lower() in _COLLAB_TEXT_EXT
 
 
@@ -96,7 +92,7 @@ class FsRejected(ValueError):
 
 
 class AssetConflict(Exception):
-    """Optimistic concurrency failure on binary asset PUT (#9)."""
+    """Optimistic concurrency failure on binary asset PUT."""
 
     def __init__(
         self,
@@ -136,7 +132,7 @@ def _is_under(root: Path, path: Path) -> bool:
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Temp + replace in same directory (H6)."""
+    """Temp + replace in same directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
@@ -150,8 +146,8 @@ def _atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> Non
 class ProjectService:
     def __init__(self, root: Path | None = None) -> None:
         self.root = root or _PROJECTS_DIR
-        # ponytail: process-local mutation lock for fs/asset/snapshot consistency (B4).
-        # Ceiling: multi-replica. Upgrade: DB transaction / distributed lock (M3).
+        # ponytail: process-local mutation lock for fs/asset/snapshot consistency.
+        # Ceiling: multi-replica. Upgrade: DB transaction / distributed lock.
         self._mut = threading.RLock()
         # Workspace domain supplies a CRDT view while the same mutation lock is held.
         self.collaborative_state: Callable[[str], tuple[dict[str, str], bytes | None]] = (
@@ -274,13 +270,6 @@ class ProjectService:
         hits = sorted(ws.rglob("slide.md"))
         return hits[0].relative_to(ws).as_posix() if hits else None
 
-    def collaborative_slide_text(self, project_id: str) -> str | None:
-        """Prefer nested chapter slide.md, else root — for empty-room CRDT seed."""
-        rel = self.collaborative_slide_path(project_id)
-        if not rel:
-            return None
-        return self.read_workspace_text(project_id, rel)
-
     def list_collaborative_text_paths(self, project_id: str) -> list[str]:
         """Workspace-relative paths eligible for path→Y.Text CRDT binding."""
         ws = self._workspace(project_id)
@@ -401,8 +390,8 @@ class ProjectService:
     ) -> tuple[int, dict[str, Any]]:
         """Authoritative fs op under project workspace; bump revision.
 
-        ponytail: process-local apply + _mut (B4). Ceiling: multi-replica.
-        Upgrade: DB row lock / single writer (M3).
+        ponytail: process-local apply + _mut. Ceiling: multi-replica.
+        Upgrade: DB row lock / single writer.
         """
         with self._mut:
             return self._apply_fs_operation_unlocked(
@@ -844,20 +833,6 @@ class ProjectService:
             if isinstance(slug, str) and slug:
                 found.add(slug)
         return found
-
-    def ensure_slug(self, project_id: str) -> str:
-        """Assign a slug if a pre-share project has none. Returns slug."""
-        with self._mut:
-            meta = self._read_meta(project_id)
-            if meta is None:
-                raise FsRejected("project not found")
-            slug = meta.get("slug")
-            if isinstance(slug, str) and slug:
-                return slug
-            slug = self._alloc_slug(str(meta.get("name") or "deck"))
-            meta["slug"] = slug
-            self._write_meta(meta)
-            return slug
 
     def capture_workspace(self, project_id: str) -> dict[str, Any] | None:
         """Use the snapshot builder, including frozen binary bodies, for Publish."""

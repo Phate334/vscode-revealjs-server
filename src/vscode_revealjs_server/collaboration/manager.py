@@ -13,23 +13,13 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from vscode_revealjs_server.collaboration import protocol as proto
 from vscode_revealjs_server.projects.service import FsRejected, project_service
 
-# #6: one merged Y.Doc state blob per project (documents Map); no permanent update log.
-# Optional future compaction OK. Per-path Y.Docs / per-path blob table deferred (would break Map CRDT).
-# Ceiling: single-node process; lost on wipe without .data volume.
-# COLLAB_DATA_DIR for containers; else cwd/.data (repo root when started via compose/uv).
 _DATA_DIR = Path(os.environ.get("COLLAB_DATA_DIR", str(Path.cwd() / ".data" / "collaboration")))
-
-# ponytail: open-decision #5 — no op log yet, any missed topology rev is unsafe.
-# Threshold=1 forces snapshot reconcile on reconnect gap. Ceiling: reconnect thrash.
-# Upgrade: persist ops / raise threshold with Git-bulk evidence.
-REVISION_GAP_THRESHOLD = 1
 
 
 class CollaborationRoom:
     def __init__(self, project_id: str) -> None:
         self.project_id = project_id
         self.clients: set[WebSocket] = set()
-        self.client_ids: dict[WebSocket, str] = {}
         self.doc = Doc()
         # CRDT blob generation counter (not workspace topology revision).
         self.crdt_generation = 0
@@ -114,25 +104,6 @@ class CollaborationRoom:
             return None
         return update
 
-    def collaborative_text(self, path: str | None = None) -> str | None:
-        """Y.Text for path (default: primary slide); None if CRDT not seeded / missing."""
-        from pycrdt import Map, Text
-
-        if self.crdt_generation <= 0:
-            return None
-        docs = self.doc.get("documents", type=Map)
-        if path is None:
-            path = project_service.collaborative_slide_path(self.project_id)
-            if path is None:
-                # Legacy single-file blob
-                legacy = self.doc.get("content", type=Text)
-                body = str(legacy)
-                return body if body else None
-        got = docs.get(path)
-        if got is None:
-            return None
-        return str(got)
-
     def collaborative_texts(self) -> dict[str, str]:
         """All path → text currently in the documents map."""
         from pycrdt import Map
@@ -215,60 +186,34 @@ class CollaborationRoom:
         self._persist()
         return self.doc.get_update(before)
 
-    async def join(self, ws: WebSocket, client_id: str = "") -> None:
-        self.clients.add(ws)
-        if client_id:
-            self.client_ids[ws] = client_id
-
-    async def leave(self, ws: WebSocket) -> None:
-        self.clients.discard(ws)
-        self.client_ids.pop(ws, None)
-
     async def apply_and_broadcast(self, update: bytes, sender: WebSocket) -> None:
         with project_service._mut:
             self.doc.apply_update(update)
             self.crdt_generation += 1
             self._persist()
-        await self.broadcast_bytes(update, exclude=sender)
+        await self.broadcast(update, exclude=sender)
 
-    async def broadcast_bytes(self, data: bytes, *, exclude: WebSocket | None = None) -> None:
-        dead: list[WebSocket] = []
+    async def broadcast(self, data: bytes | str, *, exclude: WebSocket | None = None) -> None:
         for client in tuple(self.clients):
             if client is exclude:
                 continue
             if client.client_state != WebSocketState.CONNECTED:
-                dead.append(client)
+                self.clients.discard(client)
                 continue
             try:
-                await client.send_bytes(data)
+                if isinstance(data, bytes):
+                    await client.send_bytes(data)
+                else:
+                    await client.send_text(data)
             except Exception:
-                dead.append(client)
-        for client in dead:
-            self.clients.discard(client)
-            self.client_ids.pop(client, None)
-
-    async def broadcast_text(self, data: str, *, exclude: WebSocket | None = None) -> None:
-        dead: list[WebSocket] = []
-        for client in tuple(self.clients):
-            if client is exclude:
-                continue
-            if client.client_state != WebSocketState.CONNECTED:
-                dead.append(client)
-                continue
-            try:
-                await client.send_text(data)
-            except Exception:
-                dead.append(client)
-        for client in dead:
-            self.clients.discard(client)
-            self.client_ids.pop(client, None)
+                self.clients.discard(client)
 
 
 class CollaborationManager:
     def __init__(self) -> None:
         self._rooms: dict[str, CollaborationRoom] = {}
         # ponytail: one lock for all projects' fs ops. Ceiling: cross-project contention.
-        # Upgrade: per-project lock or DB transaction (M3).
+        # Upgrade: per-project lock or DB transaction.
         self._fs_lock = asyncio.Lock()
         project_service.collaborative_state = self.collaborative_state
 
@@ -308,9 +253,9 @@ class CollaborationManager:
                     base = project_service.structure_revision(project_id) or 0
                 result["structure_revision"] = project_service.structure_revision(project_id)
             for update in updates:
-                await room.broadcast_bytes(update)
+                await room.broadcast(update)
             if result["results"]:
-                await room.broadcast_text(proto.encode({
+                await room.broadcast(proto.encode({
                     "type": "workspace.operations", **result,
                 }))
             return result
@@ -320,10 +265,8 @@ class CollaborationManager:
         ws: WebSocket,
         project_id: str,
         *,
-        user_id: str = "",
-        can_write: bool = True,
+        can_write: bool,
     ) -> None:
-        _ = user_id  # reserved for presence / actor_id
         await ws.accept()
         room = self.room(project_id)
         try:
@@ -369,11 +312,11 @@ class CollaborationManager:
         if snap is not None:
             await ws.send_bytes(snap)
 
-        await room.join(ws, client_id)
+        room.clients.add(ws)
         # The ready frame never advances the client's last-applied structure cursor.
         server_rev = project_service.structure_revision(project_id) or 0
-        # Revision gap requires a safe snapshot merge, preserving local pending intent.
-        if last_known_rev is not None and server_rev - last_known_rev >= REVISION_GAP_THRESHOLD:
+        # ponytail: reconnect gaps require a full snapshot until operations can be replayed.
+        if last_known_rev is not None and server_rev > last_known_rev:
             await ws.send_text(
                 proto.encode(
                     proto.reconcile_required(
@@ -416,7 +359,7 @@ class CollaborationManager:
         except WebSocketDisconnect:
             pass
         finally:
-            await room.leave(ws)
+            room.clients.discard(ws)
 
     async def notify_asset_changed(
         self,
@@ -426,15 +369,13 @@ class CollaborationManager:
         revision: int,
         content_hash: str,
         size: int,
-        exclude_client_id: str | None = None,
     ) -> None:
         """Notify every client, including the writer, without a second revision message."""
         room = self.room(project_id)
-        await room.broadcast_text(proto.encode({
+        await room.broadcast(proto.encode({
             "type": "asset.changed", "path": path, "revision": revision,
             "structure_revision": revision, "content_hash": content_hash, "size": size,
         }))
-
 
 
 manager = CollaborationManager()
