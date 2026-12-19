@@ -1,14 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { ignoredPath } from "./textPaths";
 import * as vscode from "vscode";
 
 export function hash(data: Uint8Array | string): string {
   return createHash("sha256").update(data).digest("hex");
-}
-
-export function ignoredPath(rel: string): boolean {
-  return rel.split("/").some((part) => [".git", ".presentation", ".vscode", "node_modules"].includes(part));
 }
 
 export function localPath(folder: vscode.Uri, rel: string, internal = false): string {

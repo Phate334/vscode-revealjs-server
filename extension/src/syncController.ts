@@ -4,10 +4,10 @@ import * as vscode from "vscode";
 import { CollaborationClient, type FsOperation } from "./collaborationClient";
 import type { DocumentsBinding } from "./documentBinding";
 import { OfflineJournal, type JournalEntry } from "./offlineJournal";
-import { atomicWrite, hash, ignoredPath, localPath, readJson } from "./localState";
+import { atomicWrite, hash, localPath, readJson } from "./localState";
 import { AssetConflictError, fetchSnapshot, getAsset, putAsset, sendOperations, writeWorkspaceMeta, type WorkspaceMeta } from "./projectClient";
 import { applyRemoteSnapshot, descriptors, loadState, readEntry, same, saveState, scanLocal, signature, snapshotEntries, type Entry, type LocalState } from "./reconciliation";
-import { isCollaborativeTextPath } from "./textPaths";
+import { ignoredPath, isCollaborativeTextPath, sharedFile } from "./textPaths";
 
 function affected(operation: FsOperation): string[] {
   return [operation.path, operation.from, operation.to].filter((p): p is string => !!p);
@@ -138,7 +138,8 @@ export class SyncController {
           const toPath = file.newUri.fsPath.replace(/\\/g, "/");
           if (!fromPath.startsWith(root) || !toPath.startsWith(root)) continue;
           const from = fromPath.slice(root.length), to = toPath.slice(root.length);
-          if (ignoredPath(from) || ignoredPath(to) || !this.state.disk[from] || this.state.disk[to]) continue;
+          const entry = this.state.disk[from];
+          if (!entry || this.state.disk[to] || (entry.kind === "directory" ? ignoredPath(to) : !sharedFile(to))) continue;
           const op: FsOperation = { id: randomUUID(), kind: "rename", from, to };
           const predicted = this.predictedRemote();
           this.journal.append([this.fsEntry(op, predicted)]);

@@ -70,21 +70,20 @@ def is_binary_rel(rel: str) -> bool:
 
 
 _COLLAB_TEXT_EXT = frozenset({".md", ".css", ".html", ".yaml", ".yml", ".json"})
-_COLLAB_IGNORE_PREFIXES = (
-    ".presentation/",
-    ".git/",
-    "node_modules/",
-    ".vscode/",
-    "runtime/",
-)
+_SHARED_EXT = _COLLAB_TEXT_EXT | _BINARY_EXT | {".js"}
+
+
+def _reserved(rel: str) -> bool:
+    return any(not part or part.startswith(".") or part.lower() == "node_modules" for part in rel.split("/"))
 
 
 def is_collaborative_text_rel(rel: str) -> bool:
-    """True when path should have a Y.Text in the documents map."""
-    n = rel.replace("\\", "/")
-    if any(n == p.rstrip("/") or n.startswith(p) for p in _COLLAB_IGNORE_PREFIXES):
-        return False
-    return Path(rel).suffix.lower() in _COLLAB_TEXT_EXT
+    return not _reserved(rel) and not rel.startswith("runtime/") and Path(rel).suffix.lower() in _COLLAB_TEXT_EXT
+
+
+def _shared_file(rel: str) -> bool:
+    return (Path(rel).suffix.lower() in _SHARED_EXT
+            or rel.startswith("runtime/") and Path(rel).name in {"VERSION", "LICENSE"})
 
 
 class FsRejected(ValueError):
@@ -313,11 +312,13 @@ class ProjectService:
         if ws.is_dir():
             for path in sorted(ws.rglob("*")):
                 rel = path.relative_to(ws).as_posix()
+                if _reserved(rel) or not _SAFE_REL.fullmatch(rel):
+                    continue
                 if path.is_dir():
                     directories.append(rel)
                     hash_parts.append(f"d:{rel}")
                     continue
-                if not _SAFE_REL.match(rel):
+                if not _shared_file(rel):
                     continue
                 if is_binary_rel(rel):
                     raw = path.read_bytes()
@@ -369,7 +370,7 @@ class ProjectService:
         ws = self._workspace(project_id)
         if ".." in rel.split("/") or rel.startswith("/") or rel.startswith("\\"):
             raise FsRejected(f"path escapes workspace: {rel}")
-        if any(part in ("", ".", ".git", ".presentation", ".vscode", "node_modules") for part in rel.split("/")):
+        if _reserved(rel):
             raise FsRejected(f"reserved workspace path: {rel}")
         dest = (ws / rel).resolve()
         if not _is_under(ws, dest) and dest != ws.resolve():
@@ -440,7 +441,7 @@ class ProjectService:
 
         elif kind == "create":
             rel = operation.get("path")
-            if not isinstance(rel, str) or not _SAFE_REL.match(rel):
+            if not isinstance(rel, str) or not _SAFE_REL.fullmatch(rel) or not _shared_file(rel):
                 raise FsRejected(f"invalid create path: {rel!r}")
             if is_binary_rel(rel):
                 raise FsRejected("binary files must use the asset API")
@@ -466,7 +467,7 @@ class ProjectService:
             rel = operation.get("path")
             content = operation.get("content")
             if (not isinstance(rel, str) or not _SAFE_REL.fullmatch(rel)
-                    or is_binary_rel(rel) or is_collaborative_text_rel(rel)
+                    or not _shared_file(rel) or is_binary_rel(rel) or is_collaborative_text_rel(rel)
                     or not isinstance(content, str)):
                 raise FsRejected("write requires an existing non-collaborative text file")
             dest = self._resolve_rel(project_id, rel)
@@ -515,6 +516,8 @@ class ProjectService:
             dst = self._resolve_rel(project_id, dst_rel)
             if not src.exists():
                 raise FsRejected(f"source missing: {src_rel}")
+            if src.is_file() and not _shared_file(dst_rel):
+                raise FsRejected(f"unsupported file: {dst_rel}")
             if src.is_dir() and not _SAFE_DIR.fullmatch(dst_rel):
                 raise FsRejected("chapter directories must remain at workspace root")
             if dst.exists():
@@ -856,7 +859,7 @@ class ProjectService:
     def workspace_file(self, project_id: str, rel: str) -> bytes | None:
         """Preview shares the state resolver and authoritative disk topology."""
         with self._mut:
-            if not _SAFE_REL.fullmatch(rel) or self._read_meta(project_id) is None:
+            if not _SAFE_REL.fullmatch(rel) or not _shared_file(rel) or self._read_meta(project_id) is None:
                 raise FsRejected(f"invalid workspace path: {rel!r}")
             path = self._resolve_rel(project_id, rel)
             if not path.is_file():

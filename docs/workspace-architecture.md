@@ -21,7 +21,7 @@ Remote text updates reach unopened files and clean editors through the filesyste
 
 Topology and binary intent is journaled before advancing the local baseline. A successful HTTP receipt acknowledges only its matching entries. A revision mismatch fetches fresh state and retries non-conflicting operations; conflicting entries remain on disk. Unrelated pending operations can continue.
 
-Remote projection only modifies known, unchanged paths that are not protected by local intent. `.git/`, `.presentation/`, `.vscode/` and `node_modules/` are ignored at every level. Directory deletion is non-recursive, so unknown or ignored children survive. Unsupported paths and symlinks stop synchronization with a diagnostic rather than disappearing during reconciliation.
+Remote projection only modifies known, unchanged paths that are not protected by local intent. Dotfiles, hidden directories and `node_modules/` are ignored at every level. Only collaborative text formats, JavaScript, PNG/JPEG/GIF/WebP/SVG, MP4/WebM, PDF, WOFF/WOFF2 and runtime LICENSE/VERSION files are shared. Other file types remain local. Directory deletion is non-recursive, so unknown or ignored children survive. Unsupported paths and symlinks stop synchronization with a diagnostic rather than disappearing during reconciliation.
 
 `Presentation: Resolve Conflict` makes an explicit Keep Local / Use Remote choice. It stores a recovery copy before applying the selection. Binary upload conflicts also offer Use Mine / Keep Remote; Use Mine retries with the displayed asset revision, so a newer concurrent write still conflicts.
 

@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import * as vscode from "vscode";
-import { atomicWrite, hash, ignoredPath, localPath, readJson } from "./localState";
+import { atomicWrite, hash, localPath, readJson } from "./localState";
 import { getAsset, type Snapshot, type WorkspaceMeta } from "./projectClient";
-import { isBinaryPath, isCollaborativeTextPath } from "./textPaths";
+import { isBinaryPath, ignoredPath, isCollaborativeTextPath, sharedFile } from "./textPaths";
 
 export type Entry = { kind: "directory" | "text" | "asset"; hash?: string; revision?: number };
 export type DiskEntry = Entry & { content?: string; data?: Uint8Array };
@@ -22,8 +22,12 @@ export function loadState(folder: vscode.Uri, meta: WorkspaceMeta): LocalState |
   const state = readJson<LocalState | undefined>(statePath(folder), undefined);
   if (state && (state.projectId !== meta.projectId || state.server !== meta.server)) throw new Error("Workspace state belongs to a different presentation");
   if (state) {
-    state.disk = Object.assign(Object.create(null), state.disk);
-    state.remote = Object.assign(Object.create(null), state.remote);
+    for (const key of ["disk", "remote"] as const) {
+      state[key] = Object.assign(Object.create(null), state[key]);
+      for (const [rel, entry] of Object.entries(state[key])) {
+        if (entry.kind === "directory" ? ignoredPath(rel) : !sharedFile(rel)) delete state[key][rel];
+      }
+    }
   }
   return state;
 }
@@ -51,9 +55,10 @@ export function readEntry(folder: vscode.Uri, rel: string): DiskEntry | undefine
 export function scanLocal(folder: vscode.Uri): Record<string, DiskEntry> {
   const out: Record<string, DiskEntry> = Object.create(null);
   const walk = (dir: string, prefix = "") => {
-    for (const name of fs.readdirSync(dir)) {
+    for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+      const name = item.name;
       const rel = prefix ? `${prefix}/${name}` : name;
-      if (ignoredPath(rel)) continue;
+      if (ignoredPath(rel) || (item.isFile() && !sharedFile(rel))) continue;
       // Unsupported user files are preserved and surfaced, never quietly deleted.
       if (!/^(?:[\p{L}\p{N}_.-]+(?:\/[\p{L}\p{N}_.-]+)?|runtime(?:\/[\p{L}\p{N}_.-]+)+)$/u.test(rel)) {
         throw new Error(`Unsupported workspace path; move it into an ignored local folder: ${rel}`);

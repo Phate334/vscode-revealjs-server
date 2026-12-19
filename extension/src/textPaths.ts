@@ -1,7 +1,9 @@
 /** Collaborative text path helpers (mirrors server is_collaborative_text_rel). */
 
 const COLLAB_TEXT_EXT = new Set([".md", ".css", ".html", ".yaml", ".yml", ".json"]);
-const IGNORE_PREFIXES = [".presentation/", ".git/", "node_modules/", ".vscode/", "runtime/"];
+export function ignoredPath(rel: string): boolean {
+  return rel.split("/").some((part) => part.startsWith(".") || part.toLowerCase() === "node_modules");
+}
 
 const BINARY_EXT = new Set([
   ".png",
@@ -28,9 +30,10 @@ export function isBinaryPath(rel: string): boolean {
 
 /** True when path should bind to Y.Text in the documents map. */
 export function isCollaborativeTextPath(rel: string): boolean {
-  const n = rel.replace(/\\/g, "/");
-  if (IGNORE_PREFIXES.some((p) => n === p.slice(0, -1) || n.startsWith(p))) {
-    return false;
-  }
-  return COLLAB_TEXT_EXT.has(suffix(rel));
+  return !ignoredPath(rel) && !rel.startsWith("runtime/") && COLLAB_TEXT_EXT.has(suffix(rel));
+}
+
+export function sharedFile(rel: string): boolean {
+  return !ignoredPath(rel) && (isBinaryPath(rel) || COLLAB_TEXT_EXT.has(suffix(rel))
+    || /\.js$/i.test(rel) || (rel.startsWith("runtime/") && /\/(LICENSE|VERSION)$/.test(rel)));
 }
