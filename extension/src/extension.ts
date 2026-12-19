@@ -7,7 +7,7 @@ import { bindCollaborativeDocuments, type DocumentsBinding } from "./documentBin
 import { clearSession, getAccessToken, initAuth, saveSession } from "./auth";
 import {
   collabWsUrl, configuredServer, createAccountInvite, createProject, parseInviteInput,
-  previewAccountInvite, registerWithInvite, acceptProjectInvite, createProjectInvite,
+  getProject, previewProjectInvite, revokeAccess, previewAccountInvite, registerWithInvite, acceptProjectInvite, createProjectInvite,
   createVersion, download, versions, type Version, extractSnapshot, fetchSnapshot, listMembers, listProjects, login, register,
   restoreVersion, publishRelease, readWorkspaceMeta, writeWorkspaceMeta, type ProjectInfo, type WorkspaceMeta,
 } from "./projectClient";
@@ -23,6 +23,7 @@ let sync: SyncController | undefined;
 let persistence: YjsPersistence | undefined;
 let statusItem: vscode.StatusBarItem;
 let connecting = false;
+let folders: vscode.Memento;
 
 function setStatus(status: string): void {
   statusItem.text = `$(radio-tower) Presentation: ${status}`;
@@ -52,15 +53,15 @@ async function signIn(server: string): Promise<boolean> {
   return true;
 }
 
-async function registerAccount(server: string): Promise<boolean> {
+async function registerAccount(server: string, invite?: string): Promise<boolean> {
   const creds = await promptCredentials("Presentation: Register", server, 8);
   if (!creds) return false;
-  await storeLogin(server, await register(server, creds.username, creds.password));
+  await storeLogin(server, await register(server, creds.username, creds.password, invite));
   return true;
 }
 
 /** No session yet: Sign In offers Register, then the same username and masked-password boxes. */
-async function signInOrRegister(server: string): Promise<boolean> {
+async function signInOrRegister(server: string, invite?: string): Promise<boolean> {
   const choice = await vscode.window.showQuickPick(
     [
       { label: "Sign in", description: "Existing account" },
@@ -69,7 +70,7 @@ async function signInOrRegister(server: string): Promise<boolean> {
     { title: "Presentation: Sign In", ignoreFocusOut: true },
   );
   if (!choice) return false;
-  return choice.label === "Register" ? registerAccount(server) : signIn(server);
+  return choice.label === "Register" ? registerAccount(server, invite) : signIn(server);
 }
 
 async function requireSession(server: string): Promise<boolean> {
@@ -159,6 +160,17 @@ async function reserveFolder(name: string): Promise<vscode.Uri | undefined> {
 }
 
 async function downloadProject(server: string, project: ProjectInfo, folder?: vscode.Uri): Promise<void> {
+  const key = `folder:${server}/${project.id}`;
+  const previous = folders.get<string>(key);
+  if (!folder && previous) {
+    const uri = vscode.Uri.file(previous);
+    const saved = await readWorkspaceMeta(uri).catch(() => undefined);
+    if (saved?.server === server && saved.projectId === project.id) {
+      if (uri.fsPath === vscode.workspace.workspaceFolders?.[0]?.uri.fsPath) return connect();
+      await vscode.commands.executeCommand("vscode.openFolder", uri);
+      return;
+    }
+  }
   folder ??= await reserveFolder(project.name);
   if (!folder) return;
   const snap = await fetchSnapshot(server, project.id);
@@ -169,6 +181,7 @@ async function downloadProject(server: string, project: ProjectInfo, folder?: vs
   initializeState(folder, meta, snap);
   // Metadata is written last: a failed download cannot auto-connect as a completed workspace.
   await writeWorkspaceMeta(folder, meta);
+  await folders.update(key, folder.fsPath);
   await vscode.commands.executeCommand("vscode.openFolder", folder, { forceNewWindow: false });
 }
 
@@ -209,7 +222,8 @@ async function history(meta: WorkspaceMeta): Promise<void> {
   const version = (await pickVersion(meta, "Version History"))?.version;
   if (!version) return;
   const title = `#${version.number} · ${version.name}`;
-  const action = await vscode.window.showQuickPick(["Private Preview", "Publish Version", "Restore Draft"], { title });
+  const owner = (await getProject(meta)).role === "owner";
+  const action = await vscode.window.showQuickPick(owner ? ["Private Preview", "Publish Version", "Restore Draft"] : ["Private Preview"], { title });
   if (action === "Private Preview") await openPreview(meta, version);
   if (action === "Publish Version") await publish(meta, version);
   if (action !== "Restore Draft") return;
@@ -248,34 +262,30 @@ async function open(): Promise<void> {
       .map((project) => ({ label: project.name, description: project.role, project })));
   }
   const chosen = await vscode.window.showQuickPick(picks, { title: "Presentation: Open Presentation" });
-  if (chosen?.fromLink) await openFromLink(server);
+  if (chosen?.fromLink) await acceptInvitation();
   else if (chosen?.project) await downloadProject(server, chosen.project);
 }
 
-async function openFromLink(server: string): Promise<void> {
-  const input = await vscode.window.showInputBox({
-    title: "Presentation: Open Presentation",
-    prompt: "Paste presentation link",
-    placeHolder: "http://host/open#…",
-    ignoreFocusOut: true,
+async function acceptInvitation(link?: string): Promise<void> {
+  const input = link ?? await vscode.window.showInputBox({
+    title: "Presentation: Accept Invitation", prompt: "Paste presentation or account invitation link", ignoreFocusOut: true,
   });
   if (!input) return;
-  const parsed = parseInviteInput(input, server, "Presentation");
-  if (!(await requireSession(parsed.server))) return;
-  const project = await acceptProjectInvite(parsed.server, parsed.token);
-  await downloadProject(parsed.server, project);
-}
-
-async function acceptInvitation(): Promise<void> {
-  const input = await vscode.window.showInputBox({
-    title: "Presentation: Accept Invitation",
-    prompt: "Paste account invite link",
-    placeHolder: "http://host/join#token",
-    ignoreFocusOut: true,
-  });
-  if (!input) return;
-  const parsed = parseInviteInput(input, configuredServer(), "Invitation");
+  const parsed = parseInviteInput(input, configuredServer());
   const server = parsed.server;
+  if (/^https?:\/\//i.test(input.trim()) && new URL(input).pathname === "/open") {
+    if (!/^[A-Za-z0-9_-]+$/.test(parsed.token)) throw new Error("Invalid invitation");
+    if (link && server !== configuredServer()) {
+      const proceed = await vscode.window.showQuickPick(["Cancel", "Continue"], { title: `Contact ${server} to inspect this invitation?` });
+      if (proceed !== "Continue") return;
+    }
+    const info = await previewProjectInvite(server, parsed.token);
+    const choice = await vscode.window.showQuickPick(["Join as Editor", "Cancel"], { title: `${server} · ${info.name}` });
+    if (choice !== "Join as Editor") return;
+    if (!(await getAccessToken(server)) && !(await signInOrRegister(server, parsed.token))) return;
+    const project = await acceptProjectInvite(server, parsed.token);
+    return downloadProject(server, project);
+  }
   await previewAccountInvite(server, parsed.token);
   if (await getAccessToken(server)) {
     void vscode.window.showInformationMessage("This link only creates an account. You are already signed in.");
@@ -322,6 +332,7 @@ async function workspaceAction(action: (meta: WorkspaceMeta) => Promise<void>): 
 
 export function activate(context: vscode.ExtensionContext): void {
   initAuth(context);
+  folders = context.globalState;
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   statusItem.command = "presentation.syncDetails";
   setStatus("Offline");
@@ -329,6 +340,12 @@ export function activate(context: vscode.ExtensionContext): void {
     try { await action(); } catch (error) { void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error)); }
   });
   context.subscriptions.push(statusItem,
+    vscode.window.registerUriHandler({ handleUri: async uri => {
+      const link = new URLSearchParams(uri.query).get("link");
+      if (uri.path !== "/open" || !link || !/^https?:\/\/[^/]+\/open#/i.test(link)) return;
+      try { await acceptInvitation(link); }
+      catch (error) { void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error)); }
+    }}),
     command("revealjsCollab.connect", () => connect()),
     command("revealjsCollab.disconnect", disconnect),
     command("presentation.undo", () => binding?.undo()), command("presentation.redo", () => binding?.redo()),
@@ -351,13 +368,32 @@ export function activate(context: vscode.ExtensionContext): void {
     command("presentation.acceptInvitation", acceptInvitation),
     command("presentation.shareProject", createInviteLink),
     command("presentation.copyLink", () => workspaceAction(async (meta) => {
+      if (["localhost", "127.0.0.1", "[::1]"].includes(new URL(meta.server).hostname)) {
+        const choice = await vscode.window.showQuickPick(["Cancel", "Copy Anyway"], { title: "This server address only works on your computer" });
+        if (choice !== "Copy Anyway") return;
+      }
       const invite = await createProjectInvite(meta.server, meta.projectId);
       await vscode.env.clipboard.writeText(invite.url);
-      void vscode.window.showInformationMessage("Presentation link copied. They sign in, then Open from link… to join as an editor.");
+      void vscode.window.showInformationMessage(`Editor link copied. Expires ${new Date(invite.expires_at).toLocaleString()}.`);
+    })),
+    command("presentation.revokeInvites", () => workspaceAction(async meta => {
+      const choice = await vscode.window.showQuickPick(["Cancel", "Revoke Links"], { title: "Revoke all editor links? Existing members keep access." });
+      if (choice !== "Revoke Links") return;
+      await revokeAccess(meta);
+      void vscode.window.showInformationMessage("Editor links revoked.");
     })),
     command("presentation.projectMembers", () => workspaceAction(async (meta) => {
       const members = await listMembers(meta.server, meta.projectId);
-      await vscode.window.showQuickPick(members.map((member) => ({ label: member.username, description: member.role })), { title: "Presentation: Members" });
+      const chosen = await vscode.window.showQuickPick(members.map(member => ({
+        label: member.username, description: member.role, member,
+      })), { title: "Presentation: Members" });
+      if (chosen?.member.role !== "editor" || (await getProject(meta)).role !== "owner") return;
+      const action = await vscode.window.showQuickPick(["Cancel", "Remove and Revoke Links"], {
+        title: `Disconnect ${chosen.label} and revoke all existing editor links? Other members keep access.`,
+      });
+      if (action !== "Remove and Revoke Links") return;
+      await revokeAccess(meta, chosen.member.user_id);
+      void vscode.window.showInformationMessage(`Removed ${chosen.label} and revoked editor links.`);
     })),
     command("presentation.download", () => workspaceAction(downloadPresentation)),
     command("presentation.createVersion", () => workspaceAction(async (meta) => {

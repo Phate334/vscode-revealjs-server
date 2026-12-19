@@ -232,12 +232,16 @@ def register_with_invite(token: str, username: str, password: str) -> dict[str, 
     Returns None when the token is unknown. Raises UserExists when the name is taken.
     The invite stays valid so the same link can register more than one account.
     """
+    if not account_invite_exists(token):
+        return None
+    return register_invited(username, password)
+
+
+def register_invited(username: str, password: str) -> dict[str, Any]:
+    """Caller has verified a project or account invitation."""
     name, password = _check(username, password)
     _check_new_password(password)
-    token = (token or "").strip()
     with _LOCK:
-        if not token or not any(row["token"] == token for row in _load_invites()):
-            return None
         if name in _load():
             raise UserExists(name)
         row = _insert(name, password)

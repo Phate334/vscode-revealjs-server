@@ -11,6 +11,7 @@
     "Other"
   ],
   "activationEvents": [
+    "onUri",
     "workspaceContains:.presentation/workspace.json"
   ],
   "main": "./out/extension.js",
@@ -58,7 +59,11 @@
       },
       {
         "command": "presentation.copyLink",
-        "title": "Presentation: Copy Presentation Link"
+        "title": "Presentation: Invite Editors"
+      },
+      {
+        "command": "presentation.revokeInvites",
+        "title": "Presentation: Revoke Editor Links"
       },
       {
         "command": "presentation.projectMembers",

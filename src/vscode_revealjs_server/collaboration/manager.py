@@ -363,6 +363,9 @@ class CollaborationManager:
             await ws.close()
             return
 
+        if not project_service.can_read(project_id, ws.state.user_id):
+            await ws.close(code=4403)
+            return
         with project_service._mut:
             server_rev = project_service.structure_revision(project_id) or 0
             snap = room.snapshot()
@@ -383,6 +386,9 @@ class CollaborationManager:
                 update = await ws.receive_bytes()
             except WebSocketDisconnect:
                 return
+            if not project_service.can_read(project_id, ws.state.user_id):
+                await ws.close(code=4403)
+                return
             if epoch != room.epoch or (update and room.crdt_generation != generation):
                 await ws.close(code=4410, reason="Shared text changed during reconnect")
                 return
@@ -394,6 +400,9 @@ class CollaborationManager:
             if epoch != room.epoch:
                 await ws.close(code=4410)
                 return
+        if not project_service.can_read(project_id, ws.state.user_id):
+            await ws.close(code=4403)
+            return
         room.clients.add(ws)
         if guarded:
             try:
@@ -419,7 +428,7 @@ class CollaborationManager:
                 message = await ws.receive()
                 if message["type"] == "websocket.disconnect":
                     break
-                if epoch != room.epoch:
+                if epoch != room.epoch or ws not in room.clients:
                     return
                 if "bytes" in message and message["bytes"] is not None:
                     if not can_write:

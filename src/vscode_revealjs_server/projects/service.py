@@ -16,7 +16,7 @@ import re
 import secrets
 import shutil
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -728,11 +728,8 @@ class ProjectService:
         return self.member_role(project_id, user_id) == ROLE_OWNER
 
     def create_project_invite(self, project_id: str, created_by: str) -> dict[str, str]:
-        """Reusable editor invite. Raw token is returned once; only its hash is stored.
-
-        ponytail: no expiry, same as account invites. revoked_at is stored but there is
-        no revoke API until account invites have one.
-        """
+        """Only the invitation digest is persisted."""
+        expires = datetime.now(timezone.utc) + timedelta(days=7)
         token = secrets.token_urlsafe(24)
         row: dict[str, Any] = {
             "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(),
@@ -740,20 +737,40 @@ class ProjectService:
             "role": ROLE_EDITOR,
             "created_by": created_by,
             "created_at": _now(),
-            "expires_at": None,
-            "revoked_at": None,
+            "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         with self._mut:
             meta = self._read_meta(project_id)
             if meta is None:
                 raise FsRejected("project not found")
-            invites = meta.get("project_invites")
-            if not isinstance(invites, list):
-                invites = []
-                meta["project_invites"] = invites
-            invites.append(row)
+            meta["project_invites"] = [i for i in meta.get("project_invites", []) if self._active_invite(i)]
+            meta["project_invites"].append(row)
             self._write_meta(meta)
-        return {"token": token, "role": ROLE_EDITOR, "project_id": project_id}
+        return {"token": token, "role": ROLE_EDITOR, "project_id": project_id, "expires_at": row["expires_at"]}
+
+    @staticmethod
+    def _active_invite(row: dict) -> bool:
+        return not row.get("revoked_at") and (not row.get("expires_at") or row["expires_at"] > _now())
+
+    def revoke_access(self, project_id: str, user_id: str | None = None) -> None:
+        with self._mut:
+            meta = self._read_meta(project_id)
+            if not meta:
+                raise FsRejected("Project not found")
+            if user_id:
+                if self._role_in_meta(meta, user_id) != ROLE_EDITOR:
+                    raise FsRejected("Only editors can be removed")
+                meta["members"] = [row for row in meta["members"] if row["user_id"] != user_id]
+            meta["project_invites"] = []
+            self._write_meta(meta)
+
+    def preview_invite(self, token: str) -> dict | None:
+        with self._mut:
+            found = self._find_invite_unlocked(hashlib.sha256(token.encode()).hexdigest())
+            if not found:
+                return None
+            meta, row = found
+            return {"name": meta["name"], "role": ROLE_EDITOR, "expires_at": row.get("expires_at")}
 
     def accept_project_invite(self, token: str, user_id: str, username: str) -> dict[str, Any] | None:
         """Add the signed-in user as editor. Idempotent. Does not downgrade an owner.
@@ -768,9 +785,7 @@ class ProjectService:
             found = self._find_invite_unlocked(digest)
             if found is None:
                 return None
-            meta, invite = found
-            if invite.get("revoked_at"):
-                return None
+            meta, _ = found
             role = self._grant_editor_unlocked(meta, user_id, username)
             public = self._public(meta, user_id=user_id)
             public["role"] = role
@@ -790,7 +805,7 @@ class ProjectService:
                 continue
             for row in invites:
                 stored = row.get("token_hash") if isinstance(row, dict) else None
-                if isinstance(stored, str) and len(stored) == len(digest) and hmac.compare_digest(stored, digest):
+                if isinstance(stored, str) and len(stored) == len(digest) and hmac.compare_digest(stored, digest) and self._active_invite(row):
                     return meta, row
         return None
 

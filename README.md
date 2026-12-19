@@ -34,8 +34,8 @@ Or in VS Code: **Extensions → … → Install from VSIX…**
 
 ## Use it
 
-1. Set `presentation.serverUrl` (default `http://127.0.0.1:8000`). Run **Presentation: Register** for the first account. Later users need an [account invite](docs/account-invite.md).
-2. Run **Create Presentation** or **Open Presentation**. Pick a parent directory and a new child folder. To join as an editor, choose **Open from link…** and paste the owner's presentation link.
+1. Set `presentation.serverUrl` (default `http://127.0.0.1:8000`). Run **Presentation: Register** for the first account. Later users can register through an [invitation](docs/account-invite.md).
+2. Run **Create Presentation** or **Open Presentation**. Choose a local folder on first use. Owners share **Invite Editors** links. Recipients use **Accept Invitation** to sign in or register and join.
 3. Edit the [presentation files](docs/collaborative-presentation-spec.md). Text syncs through Yjs even with Auto Save off. **Disconnect** keeps local editing and saving available.
 4. Use **Synchronization Details**, **Retry Synchronization** or **Resolve Conflict** to review pending changes.
 5. **Create Version** saves a named, private copy of the synchronized draft. **Download Presentation** exports the draft or a version to a new folder outside the collaborative workspace. It includes sources, assets and Reveal.js without a live connection. Use your local Git tools on that copy.

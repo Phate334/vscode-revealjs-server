@@ -232,7 +232,7 @@ async function postCredentials(
   failed: string,
 ): Promise<LoginResult> {
   const response = await fetch(`${server}${path}`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
+    method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password }),
   });
   if (!response.ok) {
@@ -249,8 +249,9 @@ export async function login(server: string, username: string, password: string):
   return postCredentials(server, "/api/auth/login", username, password, "Sign In failed");
 }
 
-export async function register(server: string, username: string, password: string): Promise<LoginResult> {
-  return postCredentials(server, "/api/auth/register", username, password, "Register failed");
+export async function register(server: string, username: string, password: string, invite?: string): Promise<LoginResult> {
+  const path = invite ? `/api/project-invites/${encodeURIComponent(invite)}/register` : "/api/auth/register";
+  return postCredentials(server, path, username, password, "Register failed");
 }
 
 type AccountInvite = {
@@ -280,7 +281,18 @@ export async function previewAccountInvite(server: string, token: string): Promi
   return httpJson(`${server}/api/account-invites/${encodeURIComponent(token)}`);
 }
 
-type ProjectInvite = { project_id: string; name: string; role: string; url: string };
+type ProjectInvite = { project_id: string; name: string; role: string; url: string; expires_at: string };
+
+export async function previewProjectInvite(server: string, token: string): Promise<{ name: string; role: string }> {
+  const response = await fetch(`${server}/api/project-invites/${encodeURIComponent(token)}`, { redirect: "error" });
+  if (!response.ok) throw new Error("Invitation expired or revoked");
+  return response.json();
+}
+
+export function revokeAccess(meta: WorkspaceMeta, memberId?: string): Promise<unknown> {
+  const target = memberId ? `members/${encodeURIComponent(memberId)}` : "invites";
+  return httpJson(`${meta.server}/api/projects/${meta.projectId}/${target}`, { method: "DELETE" });
+}
 
 /** Owner-only. URL is `{origin}/open#{token}` and adds an editor when accepted. */
 export async function createProjectInvite(server: string, projectId: string): Promise<ProjectInvite> {
@@ -293,10 +305,10 @@ export async function acceptProjectInvite(server: string, token: string): Promis
 }
 
 /** Invite link, legacy JSON `{server, token}`, or a bare token (uses fallbackServer). */
-export function parseInviteInput(input: string, fallbackServer: string, kind: "Invitation" | "Presentation"): { server: string; token: string } {
+export function parseInviteInput(input: string, fallbackServer: string): { server: string; token: string } {
   const raw = input.trim();
-  if (!raw) throw new Error(`${kind} link required`);
-  if (kind === "Invitation" && raw.startsWith("{")) {
+  if (!raw) throw new Error(`Invitation link required`);
+  if (raw.startsWith("{")) {
     const invite = JSON.parse(raw) as { server?: string; token?: string };
     if (!invite.server || !invite.token) throw new Error("Invitation must include a server and token");
     return { server: normalizeServer(invite.server), token: invite.token.trim() };
@@ -305,13 +317,17 @@ export function parseInviteInput(input: string, fallbackServer: string, kind: "I
     const url = new URL(raw);
     const fromHash = url.hash.length > 1 ? decodeURIComponent(url.hash.slice(1)) : "";
     const token = (fromHash || url.searchParams.get("token") || "").trim();
-    if (!token) throw new Error(`${kind} link is missing a token`);
+    if (!token) throw new Error(`Invitation link is missing a token`);
     return { server: normalizeServer(url.origin), token };
   }
   return { server: normalizeServer(fallbackServer), token: raw };
 }
 
 type MemberInfo = { user_id: string; username: string; role: string };
+
+export function getProject(meta: WorkspaceMeta): Promise<ProjectInfo> {
+  return httpJson(`${meta.server}/api/projects/${meta.projectId}`);
+}
 
 export async function listMembers(server: string, projectId: string): Promise<MemberInfo[]> {
   return httpJson<MemberInfo[]>(

@@ -237,6 +237,7 @@ async def put_asset(
     """
     _forbid_unless_member(project_id, user["id"])
     body = await request.body()
+    _forbid_unless_member(project_id, user["id"])
     try:
         rev, info = project_service.put_asset(
             project_id,
@@ -311,6 +312,8 @@ async def collaboration_ws(
         await websocket.close(code=4403, reason="not a project member")
         return
     can_write = project_service.can_write(project_id, user["id"])
+    websocket.state.user_id = user["id"]
+    websocket.state.username = user["username"]
     await manager.handle(websocket, project_id, can_write=can_write)
 
 
@@ -336,9 +339,10 @@ def open_hint() -> HTMLResponse:
     """Hint page for a presentation link. Opening happens in VS Code."""
     return HTMLResponse(
         "<!doctype html><meta charset=utf-8><title>Open presentation</title>"
-        "<p>In VS Code, run <strong>Presentation: Open Presentation</strong>, choose "
-        "<strong>Open from link…</strong>, and paste this link. "
-        "Sign in first. The link adds you as an editor.</p>"
+        "<p><a id='join'>Open in VS Code</a> or run <strong>Presentation: Accept Invitation</strong> "
+        "and paste this link. Sign in or register to join as an editor.</p>"
+        "<script>document.getElementById('join').href='vscode://phate334.vscode-revealjs-collaboration/open?link='"
+        "+encodeURIComponent(location.href)</script>"
     )
 
 
@@ -385,6 +389,7 @@ def _mint_presentation_link(project_id: str, request: Request, user: dict[str, s
         "project_id": project_id,
         "name": meta["name"],
         "role": minted["role"],
+        "expires_at": minted["expires_at"],
         "url": _invite_url(request, "open", minted["token"]),
     }
 
@@ -405,6 +410,48 @@ def get_project_link(
     user: CurrentUser,
 ) -> dict:
     return _mint_presentation_link(project_id, request, user)
+
+
+@app.get("/api/project-invites/{token}")
+def preview_invite(token: str) -> dict:
+    info = project_service.preview_invite(token)
+    if not info:
+        raise HTTPException(status_code=404, detail="Invitation expired or revoked")
+    return info
+
+
+@app.post("/api/project-invites/{token}/register", status_code=201)
+def register_editor(token: str, body: LoginBody) -> dict:
+    with project_service._mut:
+        preview_invite(token)
+        try:
+            result = auth_service.register_invited(body.username, body.password)
+        except auth_service.UserExists:
+            raise HTTPException(status_code=409, detail="Username already registered")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return result
+
+
+@app.delete("/api/projects/{project_id}/invites")
+def revoke_invites(project_id: str, user: CurrentUser) -> dict:
+    _forbid_unless_owner(project_id, user["id"])
+    project_service.revoke_access(project_id)
+    return {"revoked": True}
+
+
+@app.delete("/api/projects/{project_id}/members/{member_id}")
+async def remove_editor(project_id: str, member_id: str, user: CurrentUser) -> dict:
+    _forbid_unless_owner(project_id, user["id"])
+    try:
+        project_service.revoke_access(project_id, member_id)
+    except FsRejected as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    room = manager.room(project_id)
+    removed = [ws for ws in room.clients if ws.state.user_id == member_id]
+    room.clients.difference_update(removed)
+    await asyncio.gather(*(ws.close(code=4403) for ws in removed), return_exceptions=True)
+    return {"removed": True}
 
 
 @app.post("/api/project-invites/{token}/accept")
