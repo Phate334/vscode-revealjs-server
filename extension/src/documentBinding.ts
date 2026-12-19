@@ -9,6 +9,7 @@ import { atomicWrite, hash, localPath, readJson } from "./localState";
 const CONTEXT_KEY = "presentation.collaborativeEditor";
 export type DocumentsBinding = {
   refresh: () => Promise<void>;
+  recordDisk: (rel: string, content: string) => void;
   ingestDisk: (rel: string, content: string) => Promise<boolean>;
   acceptLocal: (rel: string, content: string) => Promise<void>;
   dispose: () => void;
@@ -39,6 +40,11 @@ export async function bindCollaborativeDocuments(
   const basesPath = localPath(folder, ".presentation/text-bases.json", true);
   const bases: Record<string, string> = Object.assign(Object.create(null), readJson<Record<string, string>>(basesPath, {}));
   const saveBases = () => atomicWrite(basesPath, JSON.stringify(bases));
+  const recordDisk = (rel: string, content: string) => {
+    if (bases[rel] === content) return;
+    bases[rel] = content;
+    saveBases();
+  };
   const bindings = new Map<string, { doc: vscode.TextDocument; text: Y.Text; undo: Y.UndoManager; apply: () => void; dispose: () => void }>();
   const output = vscode.window.createOutputChannel("Presentation Text Sync");
   const preserve = (rel: string, content: string) => {
@@ -48,7 +54,7 @@ export async function bindCollaborativeDocuments(
   let disposed = false;
   let refreshChain: Promise<void> = Promise.resolve();
 
-  const bind = async (rel: string): Promise<void> => {
+  const bind = (rel: string): void => {
     if (disposed || isBlocked(rel) || !isCollaborativeTextPath(rel)) return;
     const filename = localPath(folder, rel);
     if (!fs.existsSync(filename) || fs.statSync(filename).isDirectory()) return;
@@ -60,8 +66,8 @@ export async function bindCollaborativeDocuments(
       if (existing.doc.isDirty && existing.doc.getText() !== text.toString()) preserve(rel, existing.doc.getText());
       existing.dispose(); bindings.delete(rel);
     }
-    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filename));
-    if (disposed) return;
+    const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === filename && !d.isClosed);
+    if (!doc) return;
     const undo = new Y.UndoManager(text, { trackedOrigins: new Set([LOCAL_EDITOR]), captureTimeout: 500 });
     let expectedRemote: string | undefined;
     let applyChain: Promise<void> = Promise.resolve();
@@ -71,6 +77,8 @@ export async function bindCollaborativeDocuments(
         const next = text.toString();
         const edit = span(doc.getText(), next);
         if (!edit) return;
+        // Clean documents reload from the projected file without becoming dirty.
+        if (!doc.isDirty && bases[rel] === next) return;
         const wsEdit = new vscode.WorkspaceEdit();
         wsEdit.replace(doc.uri, new vscode.Range(doc.positionAt(edit.start), doc.positionAt(edit.end)), edit.text);
         expectedRemote = next;
@@ -83,7 +91,10 @@ export async function bindCollaborativeDocuments(
     const observer = () => apply();
     text.observe(observer);
     const changes = vscode.workspace.onDidChangeTextDocument((event) => {
-      if (event.document.uri.toString() !== doc.uri.toString() || !event.contentChanges.length) return;
+      if (event.document !== doc || !event.contentChanges.length) return;
+      // VS Code reloads clean files after a disk change. The filesystem watcher owns those edits.
+      if (!doc.isDirty && !event.reason && fs.existsSync(filename) && fs.readFileSync(filename, "utf8") === doc.getText()) return;
+      if (doc.getText() === text.toString()) return;
       if (expectedRemote !== undefined && doc.getText() === expectedRemote) return;
       if (client.documents.get(rel) !== text) { preserve(rel, doc.getText()); return; }
       if (expectedRemote !== undefined) {
@@ -117,7 +128,7 @@ export async function bindCollaborativeDocuments(
           binding.dispose(); bindings.delete(rel);
         }
       }
-      for (const rel of client.documents.keys()) await bind(rel);
+      for (const rel of client.documents.keys()) bind(rel);
     }).catch((error) => { output.appendLine(String(error)); onConflict("document binding"); });
     return refreshChain;
   };
@@ -142,9 +153,8 @@ export async function bindCollaborativeDocuments(
       preserve(rel, content);
       return false;
     }
-    bases[rel] = content;
-    saveBases();
-    await bind(rel);
+    recordDisk(rel, content);
+    bind(rel);
     return true;
   };
 
@@ -160,6 +170,7 @@ export async function bindCollaborativeDocuments(
 
   return {
     refresh,
+    recordDisk,
     ingestDisk,
     acceptLocal: async (rel, content) => {
       if (!isCollaborativeTextPath(rel)) return;
@@ -167,7 +178,7 @@ export async function bindCollaborativeDocuments(
       const filename = localPath(folder, rel);
       if (fs.existsSync(filename)) bases[rel] = fs.readFileSync(filename, "utf8");
       saveBases();
-      await bind(rel);
+      bind(rel);
     },
     undo: () => active()?.undo.undo(),
     redo: () => active()?.undo.redo(),

@@ -30,6 +30,7 @@ export class CollaborationClient {
   onReady?: () => void;
   onRemoteStructure?: (revision: number) => void;
   onError?: (error: unknown) => void;
+  onRemoteText?: (path: string, content: string) => void;
   onReplacedText?: (path: string, content: string) => void;
   private ws?: WebSocket;
   private status: CollabStatus = "offline";
@@ -63,7 +64,11 @@ export class CollaborationClient {
     const before = new Map([...this.documents].map(([rel, text]) => [rel, { text, content: text.toString() }]));
     Y.applyUpdate(this.doc, update, REMOTE_SYNC);
     for (const [rel, old] of before) {
-      if (this.documents.get(rel) !== old.text && this.documents.get(rel)?.toString() !== old.content) {
+      const current = this.documents.get(rel);
+      if (current?.toString() === old.content) continue;
+      if (current === old.text) {
+        this.onRemoteText?.(rel, current.toString());
+      } else {
         this.onReplacedText?.(rel, old.content);
       }
     }

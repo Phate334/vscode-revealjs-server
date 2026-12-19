@@ -92,6 +92,7 @@ export function initializeState(folder: vscode.Uri, meta: WorkspaceMeta, snap: S
 export async function applyRemoteSnapshot(
   folder: vscode.Uri, server: string, snap: Snapshot, state: LocalState,
   protectedPaths: Set<string>, text: (rel: string) => string | undefined,
+  recordDisk: (rel: string, content: string) => void,
 ): Promise<string[]> {
   const conflicts: string[] = [];
   const target = snapshotEntries(snap);
@@ -129,12 +130,14 @@ export async function applyRemoteSnapshot(
     const expected = previous[rel];
     if (current && !same(current, expected) && !same(current, target[rel])) { conflicts.push(rel); continue; }
     if (!current && expected) { conflicts.push(rel); continue; }
+    if ("size" in file && same(current, target[rel])) continue;
     let data: Uint8Array;
     if ("content" in file) data = Buffer.from(collaborative ? text(rel) ?? file.content : file.content, "utf8");
     else data = await getAsset(server, snap.project_id, rel, file.content_hash);
     // Asset download awaited network; compare once more before the synchronous write.
     if (!same(readEntry(folder, rel), current) || (collaborative && dirty(rel))) { conflicts.push(rel); continue; }
     if (current?.hash !== hash(data)) atomicWrite(localPath(folder, rel), data);
+    if (collaborative) recordDisk(rel, Buffer.from(data).toString("utf8"));
     state.disk[rel] = { kind: target[rel].kind, hash: hash(data) };
   }
   state.remote = target;

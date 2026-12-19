@@ -60,6 +60,16 @@ export class SyncController {
       this.showStatus(label);
     };
     client.onError = (error) => this.report(error);
+    client.onRemoteText = (rel, content) => {
+      if (!isCollaborativeTextPath(rel) || this.state.remote[rel]?.kind !== "text" || this.hasConflict(rel) || this.journal.protectedPaths().has(rel)) return;
+      const filename = localPath(folder, rel);
+      if (vscode.workspace.textDocuments.some((doc) => doc.uri.fsPath === filename && doc.isDirty)) return;
+      const current = readEntry(folder, rel);
+      if (!current || !same(current, this.state.disk[rel])) return;
+      if (current.content !== content) atomicWrite(filename, content);
+      this.binding?.recordDisk(rel, content);
+      this.state.disk[rel] = this.state.remote[rel] = { kind: "text", hash: hash(content) };
+    };
     client.onReplacedText = (rel, content) => {
       const rename = this.journal.entries.find((entry) => entry.operation?.from && entry.operation.to &&
         (rel === entry.operation.to || rel.startsWith(entry.operation.to + "/")))?.operation;
@@ -292,7 +302,7 @@ export class SyncController {
     const protectedPaths = this.journal.protectedPaths();
     for (const rel of this.conflicts) protectedPaths.add(rel);
     for (const rel of await applyRemoteSnapshot(this.folder, this.meta.server, snap, this.state, protectedPaths,
-      (rel) => this.client.documents.get(rel)?.toString())) this.markConflict(rel);
+      (rel) => this.client.documents.get(rel)?.toString(), this.binding!.recordDisk)) this.markConflict(rel);
     await this.binding?.refresh();
     this.client.lastKnownStructureRevision = snap.structure_revision;
     this.meta.lastKnownStructureRevision = snap.structure_revision;
@@ -347,7 +357,7 @@ export class SyncController {
       const protectedPaths = this.journal.protectedPaths();
       for (const rel of [...this.conflicts, ...roots]) protectedPaths.add(rel);
       for (const rel of await applyRemoteSnapshot(this.folder, this.meta.server, snap, this.state, protectedPaths,
-        (rel) => this.client.documents.get(rel)?.toString())) this.markConflict(rel);
+        (rel) => this.client.documents.get(rel)?.toString(), this.binding!.recordDisk)) this.markConflict(rel);
       this.journal.acknowledge(new Set(related.map((entry) => entry.id)));
       const resolving = [...this.conflicts].filter(overlaps);
       for (const rel of Object.keys(this.state.disk).filter(overlaps)) delete this.state.disk[rel];
