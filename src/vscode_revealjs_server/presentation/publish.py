@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from vscode_revealjs_server.presentation.references import dependencies
 from vscode_revealjs_server.presentation.render import rewrite_chapter_relative_urls
 from vscode_revealjs_server.projects.service import (
     FsRejected,
@@ -32,20 +33,25 @@ def publish(project_id: str) -> dict[str, Any]:
 
     asset_base = f"/releases/{release_id}"
     try:
-        for rel in cap["directories"]:
-            (staging / rel).mkdir(parents=True, exist_ok=True)
-        for row in cap["files"]:
-            rel = row["path"]
-            content = row["content"]
-            if rel.endswith(".md"):
-                content = rewrite_chapter_relative_urls(content, rel, asset_base)
+        files = {row["path"]: row["content"] for row in cap["files"]}
+        assets = {row["path"]: row["data"] for row in cap["assets"]}
+        pending = {"index.html"}
+        written = set()
+        while pending:
+            rel = pending.pop()
+            if rel not in assets and rel not in files:
+                raise FsRejected(f"Missing presentation file: {rel}")
+            written.add(rel)
             dest = staging / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(content, encoding="utf-8")
-        for row in cap["assets"]:
-            dest = staging / row["path"]
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(row["data"])
+            if rel in assets:
+                dest.write_bytes(assets[rel])
+            else:
+                content = files[rel]
+                pending.update(dependencies(rel, content) - written)
+                if rel.lower().endswith(".md"):
+                    content = rewrite_chapter_relative_urls(content, rel, asset_base)
+                dest.write_text(content, encoding="utf-8")
         staging.rename(final)
     except Exception:
         if staging.exists():

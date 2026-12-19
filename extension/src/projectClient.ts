@@ -94,11 +94,15 @@ export async function writeWorkspaceMeta(
   atomicWrite(localPath(folder, ".presentation/workspace.json", true), JSON.stringify(meta, null, 2) + "\n");
 }
 
+async function errorDetail(response: Response): Promise<string> {
+  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+  return typeof body?.detail === "string" ? body.detail : "";
+}
+
 async function httpJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await authFetch(url, init);
   if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status} ${url}: ${detail || res.statusText}`);
+    throw new Error(await errorDetail(res) || `HTTP ${res.status} ${res.statusText}`);
   }
   return (await res.json()) as T;
 }
@@ -231,11 +235,7 @@ async function postCredentials(
     body: JSON.stringify({ username, password }),
   });
   if (!response.ok) {
-    let detail = "";
-    try {
-      const body = await response.json() as { detail?: unknown };
-      if (typeof body.detail === "string") detail = body.detail;
-    } catch { /* status is enough */ }
+    const detail = await errorDetail(response);
     if (response.status === 403 && path === "/api/auth/register") {
       throw new Error("Registration is closed. Use an account invite (Presentation: Accept Invitation).");
     }

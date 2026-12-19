@@ -304,9 +304,10 @@ if echo "${HTML1}" | grep -q "/preview/${PID}"; then
   fail "release html still points at live preview"
 fi
 curl -sfS -o /dev/null "${BASE}${REL1_PATH}/runtime/reveal.js" || fail "release-local runtime file"
-curl -sfS -o "$BODY" "${BASE}${REL1_PATH}/${ASSET_PATH}" || fail "release asset inline"
-check_png \
-  || fail "release asset not PNG"
+for private in AGENTS.md 02-extra/slide.md "$ASSET_PATH"; do
+  CODE="$(curl -sS -o /dev/null -w '%{http_code}' "${BASE}${REL1_PATH}/${private}")"
+  [[ "$CODE" == "404" ]] || fail "unreferenced file published: $private"
+done
 # No assets.json / blobs in release tree
 server test ! -f "$PROJECT/releases/$REL1/assets.json" || fail "release should not have assets.json"
 SLUG_HTML="$(curl -sfS "${BASE}${SLUG_PATH}/")" || fail "GET presentation slug"
@@ -399,6 +400,13 @@ async def main() -> None:
 asyncio.run(main())
 CRDTPY
 
+CODE="$(curl -sS -o "$BODY" -w '%{http_code}' -X POST "${BASE}/api/projects/${PID}/publish" -H "$(auth_hdr)")"
+[[ "$CODE" == "400" ]] && grep -q '03-delta/hero.png' "$BODY" || fail "missing asset should block publish"
+[[ "$(curl -sfS "${BASE}${SLUG_PATH}/")" == "$HTML1" ]] || fail "failed publish changed public presentation"
+pass "missing asset preserves current release"
+echo "${PNG_B64}" | base64 -d | curl -sfS -X PUT "${BASE}/api/projects/${PID}/assets/03-delta/hero.png" \
+  --data-binary @- -H 'Content-Type: application/octet-stream' -H "$(auth_hdr)" >/dev/null || fail "put delta asset"
+
 REL2_JSON="$(curl -sfS -X POST "${BASE}/api/projects/${PID}/publish" -H "$(auth_hdr)")" || fail "publish 2"
 REL2="$(field id <<<"${REL2_JSON}")"
 [[ "${REL2}" != "${REL1}" ]] || fail "release id reused"
@@ -419,6 +427,7 @@ echo "${S2}" | grep -q "First slide" || fail "rel2 slide did not use CRDT: ${S2}
 if echo "${S1}${S2}" | grep -q "DISK_ONLY_MARKER"; then
   fail "publish followed disk edit instead of CRDT"
 fi
+curl -sfS -o "$BODY" "${BASE}/releases/${REL2}/03-delta/hero.png" && check_png || fail "release asset missing"
 MD2="$(curl -sfS "${BASE}/releases/${REL2}/03-delta/slide.md")" || fail "delta md"
 echo "${MD2}" | grep -q "/releases/${REL2}/03-delta/hero.png" || fail "publish rewrite missing: ${MD2}"
 LIST="$(curl -sfS "${BASE}/api/projects/${PID}/releases" -H "$(auth_hdr)")" || fail "list releases"

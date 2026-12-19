@@ -260,7 +260,7 @@ export function activate(context: vscode.ExtensionContext): void {
   statusItem.command = "presentation.syncDetails";
   setStatus("Offline");
   const command = (name: string, action: () => unknown) => vscode.commands.registerCommand(name, async () => {
-    try { await action(); } catch (error) { void vscode.window.showErrorMessage(String(error)); }
+    try { await action(); } catch (error) { void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error)); }
   });
   context.subscriptions.push(statusItem,
     command("revealjsCollab.connect", () => connect()),

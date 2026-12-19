@@ -2,51 +2,31 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
+from urllib.parse import urlsplit
 
-# Relative URL rewrite in chapter markdown / HTML fragments.
-_MD_LINK = re.compile(r"(!?\[[^\]]*\]\()([^\s)]+)(\))")
+MD_LINK = re.compile(r"""(?P<before>!?\[[^\]]*\]\()(?P<url>[^\s)]+)(?P<after>(?:\s+["'][^"']*["'])?\))""")
 _HTML_ATTR = re.compile(
-    r"(<(?:img|video|source|a)\b[^>]*?\b(?:src|href)\s*=\s*)([\"'])([^\"']+)\2",
-    re.IGNORECASE,
+    r"""(?P<before>\b(?:src|href|poster|data-src|data-background-image|data-background-video)\s*=\s*(["']))(?P<url>[^"']+)(?P<after>\2)""",
+    re.I,
 )
-
-
-def _is_relative_asset_url(url: str) -> bool:
-    u = url.strip()
-    if not u or u.startswith(("#", "?", "/", "data:", "mailto:", "javascript:")):
-        return False
-    low = u.lower()
-    if low.startswith(("http://", "https://", "//")):
-        return False
-    if ".." in u.split("/"):
-        return False
-    return True
 
 
 def rewrite_chapter_relative_urls(text: str, path: str, prefix: str) -> str:
     """Reveal resolves Markdown assets against the page, so include the chapter path."""
-    chapter = path.rpartition("/")[0]
-    if chapter:
-        prefix = f"{prefix}/{chapter}"
+    def rewrite(match: re.Match[str]) -> str:
+        url = match["url"]
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            return match[0]
+        if parsed.scheme or not parsed.path or url.startswith("/"):
+            return match[0]
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(path), parsed.path))
+        if target == ".." or target.startswith("../"):
+            return match[0]
+        absolute = parsed._replace(path=f"{prefix}/{target}").geturl()
+        return match["before"] + absolute + match["after"]
 
-    def abs_url(rel: str) -> str:
-        rel = rel.strip()
-        if rel.startswith("./"):
-            rel = rel[2:]
-        return f"{prefix}/{rel}"
-
-    def md_sub(m: re.Match[str]) -> str:
-        url = m.group(2)
-        if not _is_relative_asset_url(url):
-            return m.group(0)
-        return f"{m.group(1)}{abs_url(url)}{m.group(3)}"
-
-    def html_sub(m: re.Match[str]) -> str:
-        url = m.group(3)
-        if not _is_relative_asset_url(url):
-            return m.group(0)
-        return f"{m.group(1)}{m.group(2)}{abs_url(url)}{m.group(2)}"
-
-    out = _MD_LINK.sub(md_sub, text)
-    return _HTML_ATTR.sub(html_sub, out)
+    return _HTML_ATTR.sub(rewrite, MD_LINK.sub(rewrite, text))
