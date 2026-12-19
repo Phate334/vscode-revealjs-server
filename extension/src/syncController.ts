@@ -49,7 +49,7 @@ export class SyncController {
     this.journal = new OfflineJournal(folder);
     this.conflictPath = localPath(folder, ".presentation/conflicts.json", true);
     this.conflicts = new Set(readJson<string[]>(this.conflictPath, []));
-    client.reviewReconnect = (snapshot) => reviewReconnect(folder, client.doc, snapshot, this.state.remote, status);
+    client.reviewReconnect = (snapshot, restored) => reviewReconnect(folder, client.doc, snapshot, this.state.remote, status, restored);
     client.onReady = () => { this.online = true; this.reconcileFromServer("connected"); };
     client.onRemoteStructure = () => this.reconcileFromServer("remote change");
     client.onStatus = (value) => {
@@ -319,7 +319,7 @@ export class SyncController {
       if (result.failed.message.includes("stale base_revision") && rebases++ < 3) {
         const snap = await fetchSnapshot(this.meta.server, this.meta.projectId);
         const remote = snapshotEntries(snap);
-        const safe = pending.expected && Object.entries(pending.expected).every(([rel, expected]) => signature(remote, rel) === expected);
+        const safe = pending.baseRevision >= (snap.restored_revision ?? 0) && pending.expected && Object.entries(pending.expected).every(([rel, expected]) => signature(remote, rel) === expected);
         if (safe) { pending.baseRevision = snap.structure_revision; this.journal.save(); continue; }
       }
       this.output.appendLine(result.failed.message);

@@ -7,7 +7,7 @@ import { isCollaborativeTextPath } from "./textPaths";
 /** Stage the entire update off the live document. Cancel leaves local Yjs identities intact. */
 export async function reviewReconnect(
   folder: vscode.Uri, local: Y.Doc, snapshot: Uint8Array, baseline: Record<string, Entry>,
-  status: (label: string) => void,
+  status: (label: string) => void, restored: boolean,
 ): Promise<Uint8Array | undefined> {
   const staged = new Y.Doc();
   try {
@@ -23,9 +23,9 @@ export async function reviewReconnect(
       const text = docs.get(rel);
       if (!text || ours === undefined || !isCollaborativeTextPath(rel)) continue;
       const merged = text.toString();
-      if (merged === theirs || (ours !== theirs && baseline[rel]?.hash === hash(theirs))) continue;
+      if (merged === theirs || (!restored && ours !== theirs && baseline[rel]?.hash === hash(theirs))) continue;
       let selected = theirs;
-      if (ours !== theirs && baseline[rel]?.hash !== hash(ours)) {
+      if (ours !== theirs && (restored || baseline[rel]?.hash !== hash(ours))) {
         status("Conflict · Review offline edits");
         const copy = (content: string) => {
           const filename = localPath(folder, `.presentation/recovery/${hash(content)}/${rel}`, true);
@@ -39,7 +39,7 @@ export async function reviewReconnect(
         while (true) {
           const choice = await vscode.window.showQuickPick(
             ["Compare Local", "Compare Merge", "Use Remote", "Keep Local", "Use Merge"],
-            { title: `Both edited ${rel} · Esc keeps this workspace offline` });
+            { title: `${restored ? "Draft restored" : "Both edited"} ${rel} · Esc keeps this workspace offline` });
           if (!choice) return;
           if (choice === "Compare Local") await diff(right, "Local");
           else if (choice === "Compare Merge") await diff(copy(merged), "Merge");

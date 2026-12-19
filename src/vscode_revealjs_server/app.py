@@ -1,3 +1,4 @@
+import asyncio
 import secrets
 import time
 from urllib.parse import quote
@@ -418,15 +419,30 @@ def accept_project_invite(
     return got
 
 
+@app.post("/api/projects/{project_id}/versions/{version_id}/restore")
+async def restore_version(project_id: str, version_id: str, expected: str, user: CurrentUser) -> dict:
+    _forbid_unless_owner(project_id, user["id"])
+    room = manager.room(project_id)
+    before = room.epoch
+    try:
+        revision = room.restore(version_id, expected, user["username"])
+    except FsRejected as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if revision != before:
+        await asyncio.gather(*(ws.close(code=4410) for ws in tuple(room.clients)), return_exceptions=True)
+    return {"restored_revision": revision}
+
+
 @app.post("/api/projects/{project_id}/publish")
 def post_publish(
     project_id: str,
     user: CurrentUser,
+    version: str | None = None,
 ) -> dict:
     """Publish command: snapshot collaborative state into an immutable release. Owner only."""
     _forbid_unless_owner(project_id, user["id"])
     try:
-        return publish_release(project_id)
+        return publish_release(project_id, version)
     except FsRejected as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -521,20 +537,24 @@ PREVIEW_TTL_SECONDS = 600
 
 @app.post("/api/projects/{project_id}/preview-session")
 def preview_session(
-    project_id: str, user: CurrentUser,
+    project_id: str, user: CurrentUser, version: str | None = None,
 ) -> dict:
     _forbid_unless_member(project_id, user["id"])
+    if version and not any(v["id"] == version for v in versions.history(project_id)):
+        raise HTTPException(status_code=404, detail="Version not found")
     expires = int(time.time()) + PREVIEW_TTL_SECONDS
-    token = encode_jwt({"typ": "preview", "sub": user["id"], "project_id": project_id,
+    token = encode_jwt({"typ": "preview", "version": version, "sub": user["id"], "project_id": project_id,
                         "exp": expires, "nonce": secrets.token_hex(16)})
-    return {"url": f"/preview/{project_id}/?token={token}", "expires_at": expires}
+    suffix = f"versions/{version}/" if version else ""
+    return {"url": f"/preview/{project_id}/{suffix}?token={token}", "expires_at": expires}
 
 
-def _preview_auth(project_id: str, request: Request, token: str | None = None) -> dict:
+def _preview_auth(project_id: str, request: Request, token: str | None = None, version: str | None = None) -> dict:
     credential = token or request.cookies.get("presentation_preview")
     try:
         claims = decode_jwt(credential or "")
         if (claims.get("typ") != "preview" or claims.get("project_id") != project_id
+                or claims.get("version") != version
                 or not isinstance(claims.get("exp"), int)
                 or claims["exp"] <= int(time.time())):
             raise ValueError("invalid preview session")
@@ -555,6 +575,25 @@ def _private_preview_response(body: bytes, media_type: str) -> Response:
     })
 
 
+def _bootstrap_preview(request: Request, token: str, claims: dict) -> Response:
+    # Bootstrap a path-scoped HttpOnly cookie so relative assets are protected too.
+    response = RedirectResponse(url=request.url.path.rstrip("/") + "/", status_code=303)
+    response.set_cookie("presentation_preview", token, path=request.url.path.rstrip("/") + "/",
+                        max_age=max(0, claims["exp"] - int(time.time())),
+                        httponly=True, secure=request.url.scheme == "https", samesite="strict")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.get("/preview/{project_id}/versions/{version_id}/{rel:path}")
+def preview_version(project_id: str, version_id: str, rel: str, request: Request, token: str | None = None) -> Response:
+    claims = _preview_auth(project_id, request, token, version_id)
+    if token:
+        return _bootstrap_preview(request, token, claims)
+    return _preview_file(project_id, rel or "index.html", version_id)
+
+
 @app.get("/preview/{project_id}")
 def preview_index_redirect(project_id: str, request: Request, token: str | None = None) -> Response:
     return preview_index(project_id, request, token)
@@ -564,14 +603,7 @@ def preview_index_redirect(project_id: str, request: Request, token: str | None 
 def preview_index(project_id: str, request: Request, token: str | None = None) -> Response:
     claims = _preview_auth(project_id, request, token)
     if token:
-        # Bootstrap a path-scoped HttpOnly cookie so relative assets are protected too.
-        response = RedirectResponse(url=f"/preview/{project_id}/", status_code=303)
-        response.set_cookie("presentation_preview", token, path=f"/preview/{project_id}/",
-                            max_age=max(0, claims["exp"] - int(time.time())),
-                            httponly=True, secure=request.url.scheme == "https", samesite="strict")
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        return response
+        return _bootstrap_preview(request, token, claims)
     snap = project_service.snapshot(project_id)
     if snap is None:
         raise HTTPException(status_code=404, detail="project not found")
@@ -585,8 +617,19 @@ def preview_index(project_id: str, request: Request, token: str | None = None) -
   const timer = setInterval(async () => {
     try {
       const response = await fetch('./__state', {cache: 'no-store'});
-      if (response.status === 401 || response.status === 403) { clearInterval(timer); return; }
-      if (response.ok && (await response.text()) !== initial) location.reload();
+      if (response.status === 401 || response.status === 403) {
+        clearInterval(timer);
+        const notice = document.createElement('div');
+        notice.style.cssText = 'position:fixed;top:0;left:0;right:0;padding:12px;background:#512626;color:white;z-index:2147483647';
+        notice.textContent = 'Preview access expired. Run Presentation: Open Preview in VS Code.';
+        document.body.append(notice);
+        return;
+      }
+      if (response.ok && (await response.text()) !== initial) {
+        const slide = window.Reveal?.getIndices?.();
+        if (slide) history.replaceState(null, '', '#/' + slide.h + '/' + slide.v);
+        location.reload();
+      }
     } catch (_) { /* A transient outage is retried on the next interval. */ }
   }, 1500);
 })();
@@ -607,8 +650,12 @@ def preview_state(project_id: str, request: Request) -> Response:
 @app.get("/preview/{project_id}/{preview_path:path}")
 def preview_path(project_id: str, preview_path: str, request: Request) -> Response:
     _preview_auth(project_id, request)
+    return _preview_file(project_id, preview_path)
+
+
+def _preview_file(project_id: str, preview_path: str, version: str | None = None) -> Response:
     try:
-        got = preview_service.resolve_path(project_id, preview_path)
+        got = preview_service.resolve_path(project_id, preview_path, version)
     except FsRejected as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if got is None:

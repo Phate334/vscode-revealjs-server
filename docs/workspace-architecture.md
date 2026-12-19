@@ -11,6 +11,12 @@ See the [presentation format](collaborative-presentation-spec.md) and [account p
 - Snapshot, Preview and Publish resolve the same current CRDT text under the workspace mutation lock. Topology controls which paths exist; orphan CRDT keys cannot create preview/release files.
 - JSON snapshots include an encoded Yjs state for clone initialization. Asset downloads carry the snapshot's expected hash and fail if the asset has since changed. Publish captures asset bytes under the same lock.
 
+## Versions and restore
+
+Named versions contain original text, folders and embedded asset bytes in a private JSON file. The project records a checksum, author, timestamp, sequence and request ID. Downloads omit Yjs history and local configuration. Fixed previews and releases read the selected immutable source, independent of later edits.
+
+Restore checks the confirmed draft hash under the mutation lock, retains unversioned work and stages the workspace and Yjs state at a new revision. One metadata write switches both paths. Existing sockets reconnect before editing. Reconnect compares offline text with the restored draft, even when the restored text matches the old baseline. Pending filesystem operations cannot automatically rebase across a restore.
+
 ## Local safety and recovery
 
 `.presentation/` contains workspace metadata, `yjs-state.bin`, saved-disk text baselines, the synchronization baseline and `offline-journal.json`. Yjs updates are written atomically and synchronously before returning from the update callback. Autosave is a user preference; the extension never calls ordinary Save to establish synchronization correctness.

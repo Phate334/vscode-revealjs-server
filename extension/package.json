@@ -65,6 +65,10 @@
         "title": "Presentation: Project Members"
       },
       {
+        "command": "presentation.history",
+        "title": "Presentation: Version History"
+      },
+      {
         "command": "presentation.createVersion",
         "title": "Presentation: Create Version"
       },

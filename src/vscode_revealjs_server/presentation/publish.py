@@ -10,6 +10,7 @@ from typing import Any
 
 from vscode_revealjs_server.presentation.references import dependencies
 from vscode_revealjs_server.presentation.render import rewrite_chapter_relative_urls
+from vscode_revealjs_server.projects import versions
 from vscode_revealjs_server.projects.service import (
     FsRejected,
     _now,
@@ -17,9 +18,9 @@ from vscode_revealjs_server.projects.service import (
 )
 
 
-def publish(project_id: str) -> dict[str, Any]:
+def publish(project_id: str, version_id: str | None = None) -> dict[str, Any]:
     """Snapshot collaborative state into a self-contained release dir; update slug."""
-    cap = project_service.capture_workspace(project_id)
+    cap = versions.load(project_id, version_id, binary=True) if version_id else project_service.capture_workspace(project_id)
     if cap is None:
         raise FsRejected("project not found")
 
@@ -60,6 +61,7 @@ def publish(project_id: str) -> dict[str, Any]:
 
     record = {
         "id": release_id,
+        "version_id": version_id,
         "created_at": _now(),
         "structure_revision": int(cap["structure_revision"]),
         "content_hash": cap["content_hash"],

@@ -28,7 +28,7 @@ export class CollaborationClient {
   lastKnownStructureRevision: number;
   structureRevision: number;
   onStatus?: (status: CollabStatus) => void;
-  reviewReconnect!: (snapshot: Uint8Array) => Promise<Uint8Array | undefined>;
+  reviewReconnect!: (snapshot: Uint8Array, restored: boolean) => Promise<Uint8Array | undefined>;
   onReady?: () => void;
   onRemoteStructure?: (revision: number) => void;
   onError?: (error: unknown) => void;
@@ -102,6 +102,7 @@ export class CollaborationClient {
           last_known_structure_revision: this.lastKnownStructureRevision }));
       };
       let reviewing = false;
+      let restored = false;
       let changed = false;
       const track = () => { changed = true; };
       ws.onmessage = async (event) => {
@@ -112,7 +113,7 @@ export class CollaborationClient {
             if (reviewing) {
               reviewing = false;
               this.doc.on("update", track);
-              const pending = await this.reviewReconnect(update);
+              const pending = await this.reviewReconnect(update, restored);
               if (this.ws !== ws) return;
               if (!pending || changed) {
                 this.disconnect();
@@ -133,6 +134,7 @@ export class CollaborationClient {
             this.structureRevision = msg.structure_revision;
             this.canWrite = msg.can_write === true;
             this.awaitingSnapshot = msg.has_snapshot === true;
+            restored = msg.restored_revision > this.lastKnownStructureRevision;
             reviewing = msg.guard_reconnect === true;
             if (this.canWrite && !reviewing) throw new Error("Upgrade the server to safely reconnect");
             if (!this.awaitingSnapshot) this.flushReady(false);

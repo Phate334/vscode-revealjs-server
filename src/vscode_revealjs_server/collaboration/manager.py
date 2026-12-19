@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
+import uuid
 from pathlib import Path
 
 from fastapi import WebSocket
@@ -11,7 +13,8 @@ from pycrdt import Doc
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from vscode_revealjs_server.collaboration import protocol as proto
-from vscode_revealjs_server.projects.service import FsRejected, project_service
+from vscode_revealjs_server.projects import versions
+from vscode_revealjs_server.projects.service import FsRejected, _atomic_write_bytes, is_collaborative_text_rel, project_service
 
 _DATA_DIR = Path(os.environ.get("COLLAB_DATA_DIR", str(Path.cwd() / ".data" / "collaboration")))
 
@@ -20,13 +23,16 @@ class CollaborationRoom:
     def __init__(self, project_id: str) -> None:
         self.project_id = project_id
         self.clients: set[WebSocket] = set()
+        self.epoch = (project_service._read_meta(project_id) or {}).get("restored_revision", 0)
         self.doc = Doc()
         # CRDT blob generation counter (not workspace topology revision).
         self.crdt_generation = 0
         self._load()
 
-    def _blob_path(self) -> Path:
-        return _DATA_DIR / f"{self.project_id}.ydoc"
+    def _blob_path(self, revision: int | None = None) -> Path:
+        epoch = self.epoch if revision is None else revision
+        suffix = f"-{epoch}" if epoch else ""
+        return _DATA_DIR / f"{self.project_id}{suffix}.ydoc"
 
     def _load(self) -> None:
         path = self._blob_path()
@@ -90,12 +96,67 @@ class CollaborationRoom:
 
     def _persist(self) -> None:
         """Atomic merged-state blob (encodeStateAsUpdate / get_update); no update log (#6)."""
-        _DATA_DIR.mkdir(parents=True, exist_ok=True)
-        path = self._blob_path()
-        payload = self.doc.get_update()
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_bytes(payload)
-        tmp.replace(path)
+        _atomic_write_bytes(self._blob_path(), self.doc.get_update())
+
+    def restore(self, version_id: str, expected: str, author: str) -> int:
+        """Stage a new workspace and Yjs blob, then commit both via the metadata pointer."""
+        from pycrdt import Map, Text
+
+        pid = self.project_id
+        with project_service._mut:
+            source = versions.load(pid, version_id, binary=True)
+            current = project_service.snapshot(pid)
+            if current["content_hash"] != expected:
+                raise FsRejected("Draft changed. Review the current draft before restoring.")
+            if expected == source["content_hash"]:
+                return self.epoch
+            if not any(v["content_hash"] == expected for v in versions.history(pid)):
+                versions.save(pid, "Before restore", author, uuid.uuid4().hex)
+            meta = project_service._read_meta(pid)
+            revision = meta["structure_revision"] + 1
+            old, blob = project_service._workspace(pid), self._blob_path()
+            target = old.parent / f"workspace-{revision}"
+            # Only a failed, uncommitted attempt can occupy the next revision.
+            if target.exists():
+                shutil.rmtree(target)
+            staged = Doc()
+            staged.apply_update(self.doc.get_update())
+            docs = staged.get("documents", type=Map)
+            texts = {f["path"]: f["content"] for f in source["files"] if is_collaborative_text_rel(f["path"])}
+            for key in list(docs.keys()):
+                if key not in texts:
+                    del docs[key]
+            for key, content in texts.items():
+                if key not in docs:
+                    docs[key] = Text()
+                text = docs[key]
+                if str(text) != content:
+                    text.clear()
+                    if content:
+                        text.insert(0, content)
+            target.mkdir()
+            try:
+                for rel in source["directories"]:
+                    (target / rel).mkdir(parents=True, exist_ok=True)
+                for row in source["files"]:
+                    (target / row["path"]).write_text(row["content"], encoding="utf-8")
+                for row in source["assets"]:
+                    (target / row["path"]).write_bytes(row["data"])
+                _atomic_write_bytes(self._blob_path(revision), staged.get_update())
+                assets = {row["path"]: {"revision": revision, "size": row["size"], "content_hash": row["content_hash"]}
+                          for row in source["assets"]}
+                meta.update(structure_revision=revision, restored_revision=revision, assets=assets, operation_receipts={})
+                project_service._write_meta(meta)
+            except Exception:
+                shutil.rmtree(target, ignore_errors=True)
+                self._blob_path(revision).unlink(missing_ok=True)
+                raise
+            self.doc = staged
+            self.crdt_generation += 1
+            self.epoch = revision
+            shutil.rmtree(old, ignore_errors=True)
+            blob.unlink(missing_ok=True)
+            return revision
 
     def snapshot(self) -> bytes | None:
         update = self.doc.get_update()
@@ -121,7 +182,6 @@ class CollaborationRoom:
         """Keep documents map aligned with topology create/delete/rename; return yjs update."""
         from pycrdt import Map, Text
 
-        from vscode_revealjs_server.projects.service import is_collaborative_text_rel
 
         kind = operation.get("kind")
         before = self.doc.get_state()
@@ -307,9 +367,13 @@ class CollaborationManager:
             server_rev = project_service.structure_revision(project_id) or 0
             snap = room.snapshot()
             generation = room.crdt_generation
+            epoch = room.epoch
         guarded = msg.get("guard_reconnect") is True and can_write and snap is not None
+        if epoch and not guarded:
+            await ws.close(code=4403, reason="Restore requires a current extension")
+            return
         ready = proto.ready(structure_revision=server_rev, has_snapshot=snap is not None, can_write=can_write)
-        await ws.send_text(proto.encode({**ready, "guard_reconnect": guarded}))
+        await ws.send_text(proto.encode({**ready, "guard_reconnect": guarded, "restored_revision": epoch}))
         if snap is not None:
             await ws.send_bytes(snap)
 
@@ -319,7 +383,7 @@ class CollaborationManager:
                 update = await ws.receive_bytes()
             except WebSocketDisconnect:
                 return
-            if update and room.crdt_generation != generation:
+            if epoch != room.epoch or (update and room.crdt_generation != generation):
                 await ws.close(code=4410, reason="Shared text changed during reconnect")
                 return
             # No await between the generation check and applying the update.
@@ -327,6 +391,9 @@ class CollaborationManager:
                 await room.apply_and_broadcast(update, sender=ws)
             with project_service._mut:
                 accepted = room.snapshot()
+            if epoch != room.epoch:
+                await ws.close(code=4410)
+                return
         room.clients.add(ws)
         if guarded:
             try:
@@ -352,6 +419,8 @@ class CollaborationManager:
                 message = await ws.receive()
                 if message["type"] == "websocket.disconnect":
                     break
+                if epoch != room.epoch:
+                    return
                 if "bytes" in message and message["bytes"] is not None:
                     if not can_write:
                         await ws.send_text(

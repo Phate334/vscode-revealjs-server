@@ -162,7 +162,8 @@ class ProjectService:
         return self._project_dir(project_id) / "meta.json"
 
     def _workspace(self, project_id: str) -> Path:
-        return self._project_dir(project_id) / "workspace"
+        revision = (self._read_meta(project_id) or {}).get("restored_revision", 0)
+        return self._project_dir(project_id) / (f"workspace-{revision}" if revision else "workspace")
 
     def _read_meta(self, project_id: str) -> dict[str, Any] | None:
         if not re.fullmatch(r"prj_[0-9a-f]{12}", project_id):
@@ -354,6 +355,7 @@ class ProjectService:
             "name": meta["name"],
             "structure_revision": int(meta.get("structure_revision", 0)),
             "content_hash": content_hash,
+            "restored_revision": meta.get("restored_revision", 0),
             "yjs_state": base64.b64encode(yjs_state or b"\x00\x00").decode("ascii"),
             "directories": directories,
             "files": files,
@@ -983,6 +985,7 @@ class ProjectService:
             "structure_revision": record.get("structure_revision", record.get("revision", 0)),
             "content_hash": record.get("content_hash"),
             "slug": slug,
+            "version_id": record.get("version_id"),
             "current": meta.get("published_release_id") == rid,
             "public_path": f"/presentations/{slug}" if slug else "",
             "release_path": f"/releases/{rid}",

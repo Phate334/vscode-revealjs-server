@@ -47,11 +47,15 @@ def save(project_id: str, name: str, author: str, request_id: str) -> dict:
         return record
 
 
-def load(project_id: str, version_id: str) -> dict:
+def load(project_id: str, version_id: str, *, binary: bool = False) -> dict:
     record = next((v for v in history(project_id) if v["id"] == version_id), None)
     if not record:
         raise FsRejected("Version not found")
     path = project_service._project_dir(project_id) / "versions" / record["id"]
     if not path.is_file() or hashlib.sha256(payload := path.read_bytes()).hexdigest() != record["sha256"]:
         raise FsRejected("Version is missing or damaged")
-    return json.loads(payload)
+    snapshot = json.loads(payload)
+    if binary:
+        for asset in snapshot["assets"]:
+            asset["data"] = base64.b64decode(asset["data"], validate=True)
+    return snapshot

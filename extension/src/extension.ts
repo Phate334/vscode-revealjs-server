@@ -9,7 +9,7 @@ import {
   collabWsUrl, configuredServer, createAccountInvite, createProject, parseInviteInput,
   previewAccountInvite, registerWithInvite, acceptProjectInvite, createProjectInvite,
   createVersion, download, versions, type Version, extractSnapshot, fetchSnapshot, listMembers, listProjects, login, register,
-  publishRelease, readWorkspaceMeta, writeWorkspaceMeta, type ProjectInfo, type WorkspaceMeta,
+  restoreVersion, publishRelease, readWorkspaceMeta, writeWorkspaceMeta, type ProjectInfo, type WorkspaceMeta,
 } from "./projectClient";
 import { atomicWrite, hash, localPath } from "./localState";
 import { initializeState, loadState, scanLocal, same, snapshotEntries } from "./reconciliation";
@@ -198,6 +198,34 @@ async function downloadPresentation(meta: WorkspaceMeta): Promise<void> {
   void vscode.window.showInformationMessage(`Downloaded independent presentation to ${folder.fsPath}`);
 }
 
+async function publish(meta: WorkspaceMeta, version?: Version): Promise<void> {
+  if (!version) await flushDraft();
+  const release = await publishRelease(meta.server, meta.projectId, version);
+  await vscode.env.clipboard.writeText(`${meta.server}${release.public_path}`);
+  void vscode.window.showInformationMessage(`Published. Link copied: ${meta.server}${release.public_path}`);
+}
+
+async function history(meta: WorkspaceMeta): Promise<void> {
+  const version = (await pickVersion(meta, "Version History"))?.version;
+  if (!version) return;
+  const title = `#${version.number} · ${version.name}`;
+  const action = await vscode.window.showQuickPick(["Private Preview", "Publish Version", "Restore Draft"], { title });
+  if (action === "Private Preview") await openPreview(meta, version);
+  if (action === "Publish Version") await publish(meta, version);
+  if (action !== "Restore Draft") return;
+  await flushDraft();
+  const draft = await fetchSnapshot(meta.server, meta.projectId);
+  if (!draft.content_hash) throw new Error("Cannot verify current draft");
+  const confirm = await vscode.window.showQuickPick(["Cancel", "Restore for Everyone"], {
+    title: `Restore ${title}? Unversioned changes will be saved. Public playback stays unchanged.`,
+  });
+  if (confirm === "Restore for Everyone") {
+    await flushDraft();
+    await restoreVersion(meta, version, draft.content_hash);
+    void vscode.window.showInformationMessage(`Restored ${title} to the shared draft.`);
+  }
+}
+
 async function create(): Promise<void> {
   const server = configuredServer();
   if (!(await requireSession(server))) return;
@@ -340,11 +368,10 @@ export function activate(context: vscode.ExtensionContext): void {
       const version = await createVersion(meta, name.trim());
       void vscode.window.showInformationMessage(`Created version #${version.number} · ${version.name}`);
     })),
+    command("presentation.history", () => workspaceAction(history)),
     command("presentation.publish", () => workspaceAction(async (meta) => {
-      await flushDraft();
-      const release = await publishRelease(meta.server, meta.projectId);
-      await vscode.env.clipboard.writeText(`${meta.server}${release.public_path}`);
-      void vscode.window.showInformationMessage(`Published. Link copied: ${meta.server}${release.public_path}`);
+      const choice = await pickVersion(meta, "Publish to the public URL", true);
+      if (choice) await publish(meta, choice.version);
     })),
     command("presentation.openPreview", () => workspaceAction(async (meta) => {
       await flushDraft();

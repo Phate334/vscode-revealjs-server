@@ -37,6 +37,7 @@ export type Snapshot = {
   name: string;
   structure_revision: number;
   yjs_state: string;
+  restored_revision?: number;
   /** Workspace content fingerprint; optional for older servers. */
   content_hash?: string;
   directories: string[];
@@ -327,9 +328,9 @@ type ReleaseInfo = {
   slug?: string;
 };
 
-export async function publishRelease(server: string, projectId: string): Promise<ReleaseInfo> {
+export async function publishRelease(server: string, projectId: string, version?: Version): Promise<ReleaseInfo> {
   return httpJson<ReleaseInfo>(
-    `${server}/api/projects/${encodeURIComponent(projectId)}/publish`,
+    `${server}/api/projects/${encodeURIComponent(projectId)}/publish${versionQuery(version)}`,
     { method: "POST" },
   );
 }
@@ -359,9 +360,16 @@ export function createVersion(meta: WorkspaceMeta, name: string): Promise<Versio
   });
 }
 
+export function restoreVersion(meta: WorkspaceMeta, version: Version, expected: string): Promise<unknown> {
+  return httpJson(`${meta.server}/api/projects/${meta.projectId}/versions/${encodeURIComponent(version.id)}/restore?expected=${encodeURIComponent(expected)}`, { method: "POST" });
+}
+
+function versionQuery(version?: Version): string {
+  return version ? `?version=${encodeURIComponent(version.id)}` : "";
+}
+
 export function download(meta: WorkspaceMeta, version?: Version): Promise<Bundle> {
-  const query = version ? `?version=${encodeURIComponent(version.id)}` : "";
-  return httpJson(`${meta.server}/api/projects/${meta.projectId}/download${query}`);
+  return httpJson(`${meta.server}/api/projects/${meta.projectId}/download${versionQuery(version)}`);
 }
 
 /** Extract only into a newly reserved child folder; every path is validated. */
@@ -392,6 +400,6 @@ export async function sendOperations(server: string, projectId: string, base: nu
   return body;
 }
 
-export async function previewSession(server: string, projectId: string): Promise<{ url: string; expires_at: number }> {
-  return httpJson(`${server}/api/projects/${encodeURIComponent(projectId)}/preview-session`, { method: "POST" });
+export async function previewSession(server: string, projectId: string, version?: Version): Promise<{ url: string; expires_at: number }> {
+  return httpJson(`${server}/api/projects/${encodeURIComponent(projectId)}/preview-session${versionQuery(version)}`, { method: "POST" });
 }
