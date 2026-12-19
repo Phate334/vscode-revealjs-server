@@ -37,19 +37,19 @@ Single-node PoC ceilings remain: local filesystem storage, process-local locks, 
 
 ## Onboarding and authentication
 
-Create and Open both select a parent, exclusively reserve a new child directory, download the snapshot and write workspace metadata last. Existing children are refused.
+Open reuses the recorded folder after checking the server origin and project ID. New workspaces reserve an empty child directory, download the snapshot and write metadata last. Import leaves the source folder intact.
 
 `presentation.serverUrl` is the server origin for new actions. Existing workspaces use their recorded origin. Sessions and refresh operations are isolated by origin; commands sign in and resume the original action when needed.
 
-Preview requires a ten-minute project-scoped session. The signed URL bootstraps an HttpOnly, path-scoped cookie, then redirects to remove the token from the URL. HTML, assets, runtime files and the preview fingerprint endpoint all require that session. Responses use `private, no-store`; preview polling stops when authorization expires. Release URLs remain immutable. The public slug points to the current release.
+Preview sessions last ten minutes and are scoped to the project and selected version or live draft. The signed URL bootstraps an HttpOnly, path-scoped cookie, then redirects to remove the token from the URL. HTML, assets, runtime files and the preview fingerprint endpoint all require that session. Responses use `private, no-store`; preview polling stops when authorization expires. Release URLs remain immutable. The public slug points to the current release.
 
 ## Protocol v2
 
-The extension requests `guard_reconnect` in hello and requires a matching server. It merges the initial server snapshot with local updates in a temporary Y.Doc. If both changed the same file, compare team, local and merged text before sending the batch. Escape keeps the workspace offline. The server rejects a stale decision with close code 4410. Only after the accepted snapshot arrives does the client resume live updates. Older clients without the flag still use the original v2 handshake.
+The extension requests `guard_reconnect` in hello and requires a matching server. It merges the initial server snapshot with local updates in a temporary Y.Doc. If both changed the same file, compare team, local and merged text before sending the batch. Escape keeps the workspace offline. The server rejects a stale decision with close code 4410. Only after the accepted snapshot arrives does the client resume live updates. Older clients without the flag use the original v2 handshake until a restore, after which a matching extension is required.
 
-Client → WebSocket: `hello`, binary Yjs updates, `ping`.
+Client → WebSocket: `hello`, binary Yjs updates, `presence`, `ping`.
 
-Server → WebSocket: `ready`, binary Yjs updates, `workspace.operations`, `asset.changed`, `reconcile_required`, `pong`, protocol errors. The ready frame never advances the last-applied topology cursor. A ping/pong barrier can flush text before Publish/Snapshot actions.
+Server → WebSocket: `ready`, binary Yjs updates, `presence`, `workspace.operations`, `asset.changed`, `reconcile_required`, `pong`, protocol errors. The ready frame never advances the last-applied topology cursor. A ping/pong barrier can flush text before Publish/Snapshot actions.
 
 Durable filesystem commands use `POST /api/projects/{id}/workspace/operations`:
 

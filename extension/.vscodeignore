@@ -1,8 +1,14 @@
 .vscode/**
 src/**
 tsconfig.json
-**/*.ts
-!**/*.d.ts
 .gitignore
 *.vsix
+**/*.ts
+**/*.map
 node_modules/@types/**
+node_modules/**/.*/**
+node_modules/**/*.lock
+node_modules/**/*.log
+node_modules/**/*.yml
+node_modules/**/tests/**
+node_modules/yjs/src/**
