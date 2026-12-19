@@ -55,4 +55,6 @@ Durable filesystem commands use `POST /api/projects/{id}/workspace/operations`:
 
 Commands support `mkdir`, `create`, `delete`, `rename`, `move` and `write` (existing non-collaborative text only). Stable operation IDs deduplicate retries; reusing an ID for a different request is rejected. IDs are durable HTTP receipts, not WebSocket acknowledgement waiters.
 
+For deletes the extension sends `expected_text_hashes`, a map of affected collaborative paths to their last local disk SHA-256 hashes. The server checks the current text under the mutation lock and rejects stale deletes with HTTP 409. Older clients that omit this field only receive the structure revision check.
+
 A successful response contains `structure_revision` and ordered `results`. A rejected batch returns HTTP 409 with `detail.results` containing the committed prefix and `detail.failed` naming the first failed index. The suffix is not applied. Committed operations are broadcast to all connected clients. Binary PUT/GET remains HTTP with asset revisions and `asset.changed` notifications.

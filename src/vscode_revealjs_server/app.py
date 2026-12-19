@@ -37,6 +37,7 @@ class WorkspaceOperation(BaseModel):
     from_: str | None = Field(default=None, alias="from")
     to: str | None = None
     content: str | None = None
+    expected_text_hashes: dict[str, str] | None = None
 
 
 class WorkspaceOperationsBody(BaseModel):

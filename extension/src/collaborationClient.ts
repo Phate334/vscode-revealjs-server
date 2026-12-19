@@ -9,6 +9,7 @@ export type FsOperation = {
   from?: string;
   to?: string;
   content?: string;
+  expected_text_hashes?: Record<string, string>;
 };
 export type OperationResult = { operation: FsOperation; structure_revision: number };
 export type OperationsResult = {

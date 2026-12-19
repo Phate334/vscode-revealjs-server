@@ -71,6 +71,9 @@ export class SyncController {
       this.state.disk[rel] = this.state.remote[rel] = { kind: "text", hash: hash(content) };
     };
     client.onReplacedText = (rel, content) => {
+      if (!this.state.disk[rel] && (!this.state.remote[rel] || this.journal.entries.some(
+        ({ operation }) => operation?.kind === "delete" && operation.expected_text_hashes?.[rel] === hash(content)
+      ))) return;
       const rename = this.journal.entries.find((entry) => entry.operation?.from && entry.operation.to &&
         (rel === entry.operation.to || rel.startsWith(entry.operation.to + "/")))?.operation;
       const source = rename?.from && rename.to ? rename.from + rel.slice(rename.to.length) : rel;
@@ -172,7 +175,11 @@ export class SyncController {
     const removed = Object.keys(this.state.disk).filter((rel) => !local[rel]);
     for (const rel of removed.sort((a, b) => a.length - b.length)) {
       if (removed.some((parent) => parent !== rel && rel.startsWith(parent + "/"))) continue;
-      if (predicted[rel]) append({ id: randomUUID(), kind: "delete", path: rel });
+      if (!predicted[rel]) continue;
+      const expected_text_hashes = Object.fromEntries(Object.entries(this.state.disk)
+        .filter(([path, file]) => (path === rel || path.startsWith(rel + "/")) && file.kind === "text" && isCollaborativeTextPath(path))
+        .map(([path, file]) => [path, file.hash!]));
+      append({ id: randomUUID(), kind: "delete", path: rel, expected_text_hashes });
     }
     for (const [rel, entry] of Object.entries(local).sort(([a], [b]) => a.length - b.length)) {
       const previous = this.state.disk[rel];
